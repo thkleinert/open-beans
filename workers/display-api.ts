@@ -70,7 +70,12 @@ export async function handleDisplayApi(request: Request, env: Env): Promise<Resp
   const image = path.match(/^\/images\/([^/]+)$/);
   if (image) {
     if (method !== "GET") return error(405, "Use GET.", { allow: "GET" });
-    const key = decodeURIComponent(image[1]);
+    let key: string;
+    try {
+      key = decodeURIComponent(image[1]);
+    } catch {
+      return error(404, "No such image.");
+    }
     const object = await env.IMAGES.get(key);
     // only photos of open beans, the token doesn't reach the archive
     if (!object || !(await isOpenBeanImage(key))) return error(404, "No such image.");
@@ -102,12 +107,50 @@ async function listBeans(request: Request): Promise<Response> {
   const digest = await sha256(body);
   const etag = `"${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
   const headers = { etag, "cache-control": "no-cache" };
-  if (request.headers.get("if-none-match") === etag) {
+  if (etagMatches(request.headers.get("if-none-match"), etag)) {
     return new Response(null, { status: 304, headers });
   }
   return new Response(body, {
     headers: { ...headers, "content-type": "application/json; charset=utf-8" },
   });
+}
+
+/**
+ * If-None-Match may list several tags, and Cloudflare turns a strong ETag into a weak
+ * one (W/"…") when it compresses the response, so compare weakly against each.
+ */
+function etagMatches(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  return header
+    .split(",")
+    .map((tag) => tag.trim().replace(/^W\//, ""))
+    .some((tag) => tag === etag || tag === "*");
+}
+
+/** The body as text, or null once it grows past the limit, with or without Content-Length. */
+async function readLimited(request: Request, limit: number): Promise<string | null> {
+  if (Number(request.headers.get("content-length") ?? "0") > limit) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 async function isOpenBeanImage(key: string): Promise<boolean> {
@@ -120,10 +163,8 @@ async function isOpenBeanImage(key: string): Promise<boolean> {
 }
 
 async function updateRecipe(request: Request, recipeId: number): Promise<Response> {
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > MAX_BODY_BYTES) return error(413, "Body too large.");
-  const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return error(413, "Body too large.");
+  const text = await readLimited(request, MAX_BODY_BYTES);
+  if (text === null) return error(413, "Body too large.");
   let body: unknown;
   try {
     body = JSON.parse(text);

@@ -53,6 +53,18 @@ function roundToStep(value: number, step: number) {
   return parseFloat(value.toFixed(decimals));
 }
 
+/** The nearest value a slider can produce: its grid starts at min and moves in steps. */
+function snapToStep(value: number, min: number, step: number) {
+  if (!(step > 0)) return value;
+  return roundToStep(min + Math.round((value - min) / step) * step, step);
+}
+
+/** A stored text value as a number, or the fallback when it holds no number (e.g. "fine"). */
+function parseStored(text: string | null, fallback: number) {
+  const value = text ? parseInt(text, 10) : NaN;
+  return Number.isFinite(value) ? value : fallback;
+}
+
 /**
  * The limits each value may take, in the units the display shows. Defaults and the
  * grinder offset match the recipe sliders in RecipeCard.tsx, so the display and the
@@ -78,10 +90,9 @@ export function recipeLimits(
 export function toDisplayRecipe(recipe: RecipeWithTemplate, grinderOffset: number): DisplayRecipe {
   const t = recipe.template;
   const limits = recipeLimits(t, grinderOffset);
-  const grinderRaw = recipe.grinderCoarseness
-    ? parseInt(recipe.grinderCoarseness, 10)
-    : (t?.grinderDefault ?? 12);
-  const brewRaw = recipe.brewTime ? parseInt(recipe.brewTime, 10) : (t?.brewDefault ?? 30);
+  // the app shows NaN for text it can't read, the display gets the template default
+  const grinderRaw = parseStored(recipe.grinderCoarseness, t?.grinderDefault ?? 12);
+  const brewRaw = parseStored(recipe.brewTime, t?.brewDefault ?? 30);
   return {
     id: recipe.id,
     name: recipe.name,
@@ -132,9 +143,9 @@ export type ParseResult = { ok: true; update: RecipeUpdate } | { ok: false; erro
 
 /**
  * Checks a change sent by the display: a JSON object with one or more of dose, yield,
- * grind and time, each a number within the recipe's limits. Values are rounded to the
- * step's precision like the sliders do, and the grinder offset is taken back out, so
- * the stored setting stays the offset-independent one.
+ * grind and time, each a number within the recipe's limits. Values snap to the nearest
+ * slider step, so the display can't store anything the app's sliders couldn't, and the
+ * grinder offset is taken back out, so the stored setting stays the offset-independent one.
  */
 export function parseRecipeUpdate(
   body: unknown,
@@ -159,11 +170,11 @@ export function parseRecipeUpdate(
     if (typeof value !== "number" || !Number.isFinite(value)) {
       return { ok: false, error: `${field} must be a number.` };
     }
-    const rounded = roundToStep(value, step);
-    if (rounded < min || rounded > max) {
+    const snapped = snapToStep(value, min, step);
+    if (snapped < min || snapped > max) {
       return { ok: false, error: `${field} must be from ${min} to ${max}.` };
     }
-    values[field] = rounded;
+    values[field] = snapped;
   }
   const update: RecipeUpdate = {};
   if (values.dose !== undefined) update.beanAmount = values.dose;
