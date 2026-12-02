@@ -69,6 +69,12 @@ describe("toDisplayRecipe", () => {
     assert.equal(r.dose, 10);
   });
 
+  it("uses the template default for stored text that isn't a number", () => {
+    const r = toDisplayRecipe(recipe({ grinderCoarseness: "fine", brewTime: "" }), 0);
+    assert.equal(r.grind, 12);
+    assert.equal(r.time, 30);
+  });
+
   it("works without a template", () => {
     const r = toDisplayRecipe(recipe({ template: null, templateId: null }), 0);
     assert.equal(r.style, null);
@@ -127,9 +133,37 @@ describe("parseRecipeUpdate", () => {
     });
   });
 
-  it("rounds to the step's precision", () => {
-    const result = parseRecipeUpdate({ dose: 18.04 }, template, 0);
-    assert.deepEqual(result, { ok: true, update: { beanAmount: 18 } });
+  it("snaps to the slider steps", () => {
+    assert.deepEqual(parseRecipeUpdate({ dose: 18.25 }, template, 0), {
+      ok: true,
+      update: { beanAmount: 18.5 },
+    });
+    assert.deepEqual(parseRecipeUpdate({ dose: 18.04, yield: 36.2 }, template, 0), {
+      ok: true,
+      update: { beanAmount: 18, finalWeight: 36 },
+    });
+    const coarse = { ...template, brewMin: 20, brewStep: 5, grinderMin: 1, grinderStep: 2 };
+    assert.deepEqual(parseRecipeUpdate({ time: 31, grind: 6 }, coarse, 0), {
+      ok: true,
+      update: { brewTime: "30", grinderCoarseness: "7" },
+    });
+  });
+
+  it("snaps on the grid shifted by the grinder offset", () => {
+    const coarse = { ...template, grinderMin: 1, grinderStep: 2 };
+    // displayed grid is 0, 2, 4, … with offset -1; stored grid stays 1, 3, 5, …
+    assert.deepEqual(parseRecipeUpdate({ grind: 5 }, coarse, -1), {
+      ok: true,
+      update: { grinderCoarseness: "7" },
+    });
+  });
+
+  it("keeps float noise out of fine steps", () => {
+    const filter = { ...template, beanMin: 0, beanMax: 20, beanStep: 0.1 };
+    assert.deepEqual(parseRecipeUpdate({ dose: 15.3 }, filter, 0), {
+      ok: true,
+      update: { beanAmount: 15.3 },
+    });
   });
 
   it("checks the limits in display units", () => {

@@ -324,8 +324,8 @@ The display sends `Authorization: Bearer <token>` with every request:
 | Request | Answer |
 |---|---|
 | `GET /api/display` | The open bags with their recipes, as below. Send the last `ETag` in `If-None-Match` to get a bodiless `304` while nothing has changed. |
-| `GET /api/display/images/<key>` | The bag photo a bean's `image` names (JPEG, ≤1280 px). Only photos of open bags. |
-| `PATCH /api/display/recipes/<id>` | Body with one or more of `dose`, `yield`, `grind`, `time`, e.g. `{"grind": 13}`. Answers the updated recipe; `400` with an `error` message for a value outside the recipe's limits. |
+| `GET /api/display/images/<key>` | The bag photo a bean's `image` names, only for open bags. Usually a JPEG of at most 1280 px, but small uploads, GIFs and imported photos keep their original format and size, so check `Content-Type`. |
+| `PATCH /api/display/recipes/<id>` | Body with one or more of `dose`, `yield`, `grind`, `time`, e.g. `{"grind": 13}`. Values snap to the nearest slider step. Answers the updated recipe; `400` with an `error` message for a value outside the recipe's limits. |
 
 ```json
 {
@@ -350,7 +350,9 @@ Recipes come in the same order as on the bean's page. `grind` is what to
 dial the grinder to, with the [recalibration offset](#-recalibrate-after-a-clean)
 applied, and so are its limits; a changed setting is stored without the
 offset, exactly like a slider move in the app. Values the database doesn't
-hold yet show the template's defaults, as in the app.
+hold, or holds as text that isn't a number, show the template's defaults.
+The app saves only the sliders you move, so a bean page left open on a
+phone doesn't undo a change made on the display.
 
 ---
 

@@ -94,23 +94,29 @@ export function RecipeCard({
     Object.fromEntries(configs.map((c) => [c.field, c.initial])),
   );
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const changed = useRef(new Set<string>());
 
   // Debounced auto-save: every slider move updates local state immediately and
-  // persists all four values shortly after the last change. The grinder field is
-  // displayed with the running recalibration offset applied, so it's subtracted
-  // back out before saving — the stored value stays the offset-independent "logical" one.
+  // persists the values moved since the last save shortly after the last change.
+  // Only those, so a page left open doesn't write back values that something else
+  // (another device, the espresso machine display) has changed since it loaded.
+  // The grinder field is displayed with the running recalibration offset applied,
+  // so it's subtracted back out before saving — the stored value stays the
+  // offset-independent "logical" one.
   const update = (field: string, value: number) => {
     const next = { ...values, [field]: value };
     setValues(next);
+    changed.current.add(field);
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      const toSave = { ...next, grinder_coarseness: next.grinder_coarseness - grinderOffset };
+      const toSave: Record<string, string> = {};
+      for (const key of changed.current) {
+        const v = key === "grinder_coarseness" ? next[key] - grinderOffset : next[key];
+        toSave[key] = String(v);
+      }
+      changed.current.clear();
       fetcher.submit(
-        {
-          intent: "update-recipe",
-          recipe_id: String(recipe.id),
-          ...Object.fromEntries(Object.entries(toSave).map(([k, v]) => [k, String(v)])),
-        },
+        { intent: "update-recipe", recipe_id: String(recipe.id), ...toSave },
         { method: "post" },
       );
     }, 400);
