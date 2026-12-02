@@ -24,8 +24,12 @@ export async function action({ request }: Route.ActionArgs) {
   const name = String(form.get("name") ?? "").trim();
   if (!brand || !name) return { error: "Brand and name are required." };
 
-  // an uploaded photo, or the shop's photo a scan found
-  const imageUrl = (await uploadImage(form.get("image"))) ?? (await saveShopImage(form.get("shopImageUrl")));
+  // an uploaded photo, or the shop's photo a scan found, or the scanned photo when the
+  // shop's can't be fetched
+  const imageUrl =
+    (await uploadImage(form.get("image"))) ??
+    (await saveShopImage(form.get("shopImageUrl"))) ??
+    (await uploadImage(form.get("scanPhoto")));
   const db = getDb();
   await db.insert(beans).values({ brand, name, imageUrl });
   return redirect("/");
@@ -87,7 +91,11 @@ export default function AddBean() {
     const body = new FormData();
     body.set("photo", photo);
     try {
-      const response = await fetch("/scan", { method: "POST", body });
+      const response = await fetch("/scan", { method: "POST", body, headers: { Accept: "application/json" } });
+      if (response.status === 401) {
+        setScan({ step: "error", message: "Your login has expired. Reload the page and log in again." });
+        return;
+      }
       const data = (await response.json().catch(() => null)) as (ScanResult & { error?: string }) | null;
       if (!response.ok || !data || data.error) {
         setScan({ step: "error", message: data?.error ?? "The scan didn't work, try again." });
@@ -114,10 +122,13 @@ export default function AddBean() {
     const image = formData.get("image");
     if (image instanceof File && image.size > 0) {
       formData.set("image", await prepareImage(image));
-    } else if (result?.shopImageUrl && photoChoice === "shop") {
-      formData.set("shopImageUrl", result.shopImageUrl);
-    } else if (scanPhoto) {
-      formData.set("image", scanPhoto);
+    } else if (result && scanPhoto) {
+      if (result.shopImageUrl && photoChoice === "shop") {
+        formData.set("shopImageUrl", result.shopImageUrl);
+        formData.set("scanPhoto", scanPhoto); // used if the shop's photo can't be fetched
+      } else {
+        formData.set("image", scanPhoto);
+      }
     }
     submit(formData, { method: "post", encType: "multipart/form-data" });
   };

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { findProductImage, parseReport, publicHttpsUrl } from "../app/lib/scan.ts";
+import { echoableBlocks, findProductImage, parseReport, publicHttpsUrl, servedBlocks } from "../app/lib/scan.ts";
 
 describe("parseReport", () => {
   it("keeps the brand, name and shop page", () => {
@@ -62,6 +62,41 @@ describe("findProductImage", () => {
   it("skips an http image and finds none in a page without one", () => {
     assert.equal(findProductImage(`<meta property="og:image" content="http://shop.example/f.jpg">`, page), "");
     assert.equal(findProductImage("<html><body>Coffee</body></html>", page), "");
+  });
+});
+
+describe("fallback turns", () => {
+  const turn = [
+    { type: "thinking" },
+    { type: "server_tool_use", id: "s1" },
+    { type: "web_search_tool_result", tool_use_id: "s1" },
+    { type: "server_tool_use", id: "s2" },
+    { type: "text" },
+    { type: "tool_use", id: "t1" },
+    { type: "fallback" },
+    { type: "thinking" },
+    { type: "tool_use", id: "t2" },
+  ];
+
+  it("reads the answer only from the model that finished", () => {
+    assert.deepEqual(servedBlocks(turn), [{ type: "thinking" }, { type: "tool_use", id: "t2" }]);
+  });
+
+  it("echoes text, paired search blocks and the boundary, drops the rest before it", () => {
+    assert.deepEqual(echoableBlocks(turn).map((b) => b.type + (b.id ?? b.tool_use_id ?? "")), [
+      "server_tool_uses1",
+      "web_search_tool_results1",
+      "text",
+      "fallback",
+      "thinking",
+      "tool_uset2",
+    ]);
+  });
+
+  it("leaves a turn without a fallback alone", () => {
+    const plain = [{ type: "thinking" }, { type: "tool_use", id: "t" }];
+    assert.deepEqual(servedBlocks(plain), plain);
+    assert.deepEqual(echoableBlocks(plain), plain);
   });
 });
 

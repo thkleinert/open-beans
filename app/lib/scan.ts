@@ -101,6 +101,52 @@ export function parseReport(input: unknown): Omit<ScanResult, "shopImageUrl"> | 
   };
 }
 
+/** The parts of a response content block the fallback handling below looks at. */
+export interface ContentBlockLike {
+  type: string;
+  id?: string;
+  tool_use_id?: string;
+}
+
+function lastFallback(content: readonly ContentBlockLike[]): number {
+  for (let i = content.length - 1; i >= 0; i--) if (content[i].type === "fallback") return i;
+  return -1;
+}
+
+/**
+ * The blocks the model that finally answered wrote: those after the turn's last
+ * `fallback` block, where the API switched models after a decline. The whole turn
+ * when it didn't switch.
+ */
+export function servedBlocks<T extends ContentBlockLike>(content: readonly T[]): T[] {
+  return content.slice(lastFallback(content) + 1);
+}
+
+const MODEL_INTERNAL = new Set(["thinking", "redacted_thinking", "tool_use"]);
+const ECHOED_ALWAYS = new Set(["text", "fallback"]);
+
+/**
+ * The turn as it may be sent back to continue it. Before the last `fallback` block,
+ * thinking, tool calls, server tool calls without their result and unknown block types
+ * are left out; text, paired server tool blocks, the `fallback` blocks themselves and
+ * everything after the last one stay where they were.
+ */
+export function echoableBlocks<T extends ContentBlockLike>(content: readonly T[]): T[] {
+  const boundary = lastFallback(content);
+  if (boundary < 0) return [...content];
+  const before = content.slice(0, boundary);
+  const answered = new Set(before.filter((b) => b.tool_use_id).map((b) => b.tool_use_id));
+  const called = new Set(before.filter((b) => b.type === "server_tool_use").map((b) => b.id));
+  const kept = before.filter((b) => {
+    if (ECHOED_ALWAYS.has(b.type)) return true;
+    if (MODEL_INTERNAL.has(b.type)) return false;
+    if (b.type === "server_tool_use") return answered.has(b.id);
+    if (b.tool_use_id) return called.has(b.tool_use_id); // a server tool's result
+    return false; // unrecognised model-internal block
+  });
+  return [...kept, ...content.slice(boundary)];
+}
+
 function decodeEntities(value: string): string {
   return value
     .replace(/&amp;/gi, "&")
