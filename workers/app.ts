@@ -1,8 +1,12 @@
 import { createRequestHandler } from "react-router";
 
+import { handleDisplayApi, isDisplayApiPath } from "./display-api";
+
 declare global {
   interface Env {
     AUTH_PASSPHRASE?: string;
+    /** Bearer token of the espresso machine display, see display-api.ts. Unset = no display API. */
+    DISPLAY_TOKEN?: string;
   }
 }
 
@@ -108,6 +112,11 @@ async function authCookie(secret: string): Promise<string> {
 
 export default {
   async fetch(request, env) {
+    // The display authenticates with its own token instead of the login cookie.
+    if (isDisplayApiPath(new URL(request.url).pathname)) {
+      return handleDisplayApi(request, env);
+    }
+
     const secret = env.AUTH_PASSPHRASE;
 
     // Fail-open until the AUTH_PASSPHRASE secret is configured, so a fresh

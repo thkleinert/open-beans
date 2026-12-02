@@ -6,6 +6,7 @@
     "build": "react-router build",
     "dev": "react-router dev",
     "typecheck": "wrangler types && react-router typegen && tsc -b",
+    "test": "node --test --experimental-strip-types --no-warnings=ExperimentalWarning \"test/**/*.test.ts\"",
     "deploy": "npm run build && wrangler deploy",
     "deploy:second": "CLOUDFLARE_ENV=second npm run build && wrangler deploy",
     "deploy:all": "npm run deploy && npm run deploy:second",
