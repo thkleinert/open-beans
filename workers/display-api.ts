@@ -1,0 +1,151 @@
+// Read-and-adjust API for the MaraX espresso machine display.
+//
+// The display can't do the passphrase login, so these routes skip the cookie gate and
+// take a bearer token instead (the DISPLAY_TOKEN secret). Without that secret the API
+// doesn't exist: unlike the login gate it fails closed. The token reaches no more than
+// the display needs: the open beans with their recipes and photos, and the four recipe
+// values of an open bean.
+//
+//   GET   /api/display               open beans with their recipes, supports If-None-Match
+//   GET   /api/display/images/<key>  a bag photo
+//   PATCH /api/display/recipes/<id>  {"dose"?, "yield"?, "grind"?, "time"?}
+
+import { and, eq } from "drizzle-orm";
+
+import { getAppSettings, getDb } from "../app/db";
+import { beans, recipes } from "../app/db/schema";
+import { parseRecipeUpdate, toDisplayBean, toDisplayRecipe } from "../app/lib/display";
+import { imageResponse } from "../app/lib/image-types";
+
+const PREFIX = "/api/display";
+const MAX_BODY_BYTES = 1024;
+
+const encoder = new TextEncoder();
+
+async function sha256(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
+}
+
+/** Compares digests rather than the strings, so neither length nor content leaks through timing. */
+async function tokenMatches(given: string, expected: string): Promise<boolean> {
+  const [a, b] = await Promise.all([sha256(given), sha256(expected)]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+function json(body: unknown, init: ResponseInit = {}): Response {
+  const headers = new Headers(init.headers);
+  headers.set("content-type", "application/json; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  return new Response(JSON.stringify(body), { ...init, headers });
+}
+
+function error(status: number, message: string, headers?: HeadersInit): Response {
+  return json({ error: message }, { status, headers });
+}
+
+export function isDisplayApiPath(pathname: string): boolean {
+  return pathname === PREFIX || pathname.startsWith(`${PREFIX}/`);
+}
+
+export async function handleDisplayApi(request: Request, env: Env): Promise<Response> {
+  const token = env.DISPLAY_TOKEN;
+  if (!token) return new Response("Not found", { status: 404 });
+
+  const auth = request.headers.get("authorization") ?? "";
+  const given = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length).trim() : "";
+  if (!given || !(await tokenMatches(given, token))) {
+    return error(401, "Missing or wrong token.", { "www-authenticate": "Bearer" });
+  }
+
+  const path = new URL(request.url).pathname.slice(PREFIX.length);
+  const method = request.method;
+
+  if (path === "" || path === "/") {
+    if (method !== "GET") return error(405, "Use GET.", { allow: "GET" });
+    return listBeans(request);
+  }
+
+  const image = path.match(/^\/images\/([^/]+)$/);
+  if (image) {
+    if (method !== "GET") return error(405, "Use GET.", { allow: "GET" });
+    const key = decodeURIComponent(image[1]);
+    const object = await env.IMAGES.get(key);
+    // only photos of open beans, the token doesn't reach the archive
+    if (!object || !(await isOpenBeanImage(key))) return error(404, "No such image.");
+    return imageResponse(object, key);
+  }
+
+  const recipe = path.match(/^\/recipes\/(\d+)$/);
+  if (recipe) {
+    if (method !== "PATCH") return error(405, "Use PATCH.", { allow: "PATCH" });
+    return updateRecipe(request, Number(recipe[1]));
+  }
+
+  return error(404, "No such route.");
+}
+
+async function listBeans(request: Request): Promise<Response> {
+  const db = getDb();
+  const [openBeans, settings] = await Promise.all([
+    db.query.beans.findMany({
+      where: eq(beans.isArchived, false),
+      with: { recipes: { with: { template: { with: { tag: true } } } } },
+    }),
+    getAppSettings(db),
+  ]);
+  const offset = settings.grinderOffset ?? 0;
+  const body = JSON.stringify({ beans: openBeans.map((b) => toDisplayBean(b, offset)) });
+
+  // The display polls; an unchanged list costs it a 304 instead of the whole JSON.
+  const digest = await sha256(body);
+  const etag = `"${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+  const headers = { etag, "cache-control": "no-cache" };
+  if (request.headers.get("if-none-match") === etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(body, {
+    headers: { ...headers, "content-type": "application/json; charset=utf-8" },
+  });
+}
+
+async function isOpenBeanImage(key: string): Promise<boolean> {
+  const db = getDb();
+  const bean = await db.query.beans.findFirst({
+    where: and(eq(beans.imageUrl, `/images/${key}`), eq(beans.isArchived, false)),
+    columns: { id: true },
+  });
+  return bean !== undefined;
+}
+
+async function updateRecipe(request: Request, recipeId: number): Promise<Response> {
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (length > MAX_BODY_BYTES) return error(413, "Body too large.");
+  const text = await request.text();
+  if (text.length > MAX_BODY_BYTES) return error(413, "Body too large.");
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return error(400, "Body is not valid JSON.");
+  }
+
+  const db = getDb();
+  const [recipe, settings] = await Promise.all([
+    db.query.recipes.findFirst({
+      where: eq(recipes.id, recipeId),
+      with: { bean: true, template: { with: { tag: true } } },
+    }),
+    getAppSettings(db),
+  ]);
+  // archived beans are out of the display's reach, so they answer like missing ones
+  if (!recipe || recipe.bean.isArchived) return error(404, "No such recipe.");
+
+  const offset = settings.grinderOffset ?? 0;
+  const parsed = parseRecipeUpdate(body, recipe.template, offset);
+  if (!parsed.ok) return error(400, parsed.error);
+
+  await db.update(recipes).set(parsed.update).where(eq(recipes.id, recipeId));
+  return json(toDisplayRecipe({ ...recipe, ...parsed.update }, offset));
+}

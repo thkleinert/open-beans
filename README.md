@@ -46,6 +46,7 @@ run, nothing to back up, installs like an app.
   - [6. Add a Custom Domain](#6-add-a-custom-domain)
   - [7. Turn On the Login Gate](#7-turn-on-the-login-gate)
   - [8. Optional: Host a Second Instance](#8-optional-host-a-second-instance)
+  - [9. Optional: Connect an Espresso Machine Display](#9-optional-connect-an-espresso-machine-display)
 - [Migrating from the Flask Version](#migrating-from-the-flask-version)
 - [Install It Like an App](#-install-it-like-an-app)
 - [Security Model](#security-model)
@@ -305,6 +306,54 @@ npm run db:migrate:remote:all       # apply pending migrations to both DBs
 
 ---
 
+### 9. Optional: Connect an Espresso Machine Display
+
+A display on the espresso machine (such as the
+[MaraX Timer](https://github.com/thkleinert/maraXcode)) can show the open
+bags with their recipes and adjust a recipe after a shot. It can't use the
+passphrase login, so it gets its own token: add a **Secret** named
+`DISPLAY_TOKEN` (e.g. from `openssl rand -hex 32`) the same way as the
+passphrase, and put the same value into the display's configuration.
+
+Without the secret the display API doesn't exist (every route answers
+404), so this is off until you turn it on. Rotating the secret locks out
+the display and nothing else.
+
+The display sends `Authorization: Bearer <token>` with every request:
+
+| Request | Answer |
+|---|---|
+| `GET /api/display` | The open bags with their recipes, as below. Send the last `ETag` in `If-None-Match` to get a bodiless `304` while nothing has changed. |
+| `GET /api/display/images/<key>` | The bag photo a bean's `image` names (JPEG, ≤1280 px). Only photos of open bags. |
+| `PATCH /api/display/recipes/<id>` | Body with one or more of `dose`, `yield`, `grind`, `time`, e.g. `{"grind": 13}`. Answers the updated recipe; `400` with an `error` message for a value outside the recipe's limits. |
+
+```json
+{
+  "beans": [{
+    "id": 3, "brand": "Roastery A", "name": "Ethiopia Guji", "rating": 3,
+    "image": "/api/display/images/0f1c…_guji.jpg",
+    "recipes": [{
+      "id": 7, "name": "Espresso Small", "style": "Espresso",
+      "dose": 18, "yield": 36, "grind": 12, "time": 28,
+      "limits": {
+        "dose":  { "min": 10, "max": 25, "step": 0.5 },
+        "yield": { "min": 20, "max": 60, "step": 0.5 },
+        "grind": { "min": 0,  "max": 25, "step": 1 },
+        "time":  { "min": 20, "max": 45, "step": 1 }
+      }
+    }]
+  }]
+}
+```
+
+Recipes come in the same order as on the bean's page. `grind` is what to
+dial the grinder to, with the [recalibration offset](#-recalibrate-after-a-clean)
+applied, and so are its limits; a changed setting is stored without the
+offset, exactly like a slider move in the app. Values the database doesn't
+hold yet show the template's defaults, as in the app.
+
+---
+
 ## Migrating from the Flask Version
 
 Coming from the original self-hosted Flask/SQLite version of Open Beans?
@@ -409,6 +458,13 @@ state and two devices never disagree.
   server-side against a MIME allow-list (JPEG/PNG/WebP/GIF/AVIF — notably
   *not* SVG, which can carry script) with an 8 MB cap, and downscaled
   client-side to ≤1280 px JPEG.
+- **The display token reaches little.** Requests under `/api/display` skip
+  the cookie gate and need the `DISPLAY_TOKEN` bearer token instead
+  (compared as SHA-256 digests, so timing doesn't leak it). With it a
+  device can read the open bags, their recipes and their photos, and change
+  the four recipe values of an open bag within the template's limits —
+  nothing archived, no settings, templates, bags or uploads. Unlike the
+  login gate this fails closed: no secret, no API.
 - **The database is never exposed.** D1 is reachable only through the
   Worker's Drizzle queries; all mutations are POST actions.
 - **Single-user by scope.** There are no accounts or roles — one passphrase
@@ -425,12 +481,14 @@ npm run dev                # Vite dev server + local D1/R2 emulators
 npm run db:migrate:local   # apply migrations to the local database
 npm run db:generate        # generate a migration from schema.ts changes
 npm run typecheck          # wrangler types + react-router typegen + tsc
+npm test                   # unit tests (Node's built-in runner)
 npm run build              # production build
 npm run deploy             # build + deploy from your machine
 ```
 
 Put `AUTH_PASSPHRASE=whatever` in `.dev.vars` (gitignored) to exercise the
-login gate locally; leave it unset to skip it.
+login gate locally; leave it unset to skip it. Likewise `DISPLAY_TOKEN=…`
+turns on the display API locally.
 
 ---
 
@@ -447,12 +505,16 @@ app/
   lib/
     images.server.ts     R2 upload with type/size validation
     image-client.ts      Canvas downscale before upload
+    image-types.ts       Photo content types and response headers
+    display.ts           Recipes in the display's shape, checks its changes
     template-form.server.ts  Shared recipe-template form parsing
   components/            RecipeCard (sliders), StarRating, TemplateForm,
                          ThemeToggle, carousel dots, icons
   routes/                home, bean, add, archive, settings,
                          template-new/edit, images (R2 proxy), theme
 workers/app.ts           Worker entry: login gate + React Router handler
+workers/display-api.ts   Token-protected API for an espresso machine display
+test/                    Unit tests (npm test)
 drizzle/                 Generated SQL migrations (applied by wrangler)
 scripts/export-data.py   Legacy SQLite → D1 export
 public/                  PWA manifest, icons, pass-through service worker
