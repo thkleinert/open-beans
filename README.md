@@ -47,6 +47,7 @@ run, nothing to back up, installs like an app.
   - [7. Turn On the Login Gate](#7-turn-on-the-login-gate)
   - [8. Optional: Host a Second Instance](#8-optional-host-a-second-instance)
   - [9. Optional: Connect an Espresso Machine Display](#9-optional-connect-an-espresso-machine-display)
+  - [10. Optional: Scan Bags with Claude](#10-optional-scan-bags-with-claude)
 - [Migrating from the Flask Version](#migrating-from-the-flask-version)
 - [Install It Like an App](#-install-it-like-an-app)
 - [Security Model](#security-model)
@@ -124,6 +125,14 @@ reads now, and every recipe's "dial to" number shifts automatically.
 Recipes themselves are never rewritten, so nothing about your dial-in
 history is lost, and repeated recalibrations compose — no mental math
 required.
+
+### 📷 Scan a Bag Instead of Typing
+
+Adding a bag can start with a photo of its label: Claude reads the roaster
+and the coffee's name, searches the web for the roaster's page, and brings
+back the shop's photo of the bag. You check what was read, pick the shop's
+photo or your own, and add the bean. Optional, with your own Anthropic API
+key ([setup](#10-optional-scan-bags-with-claude)).
 
 ### 🔐 One Passphrase, Once per Device
 
@@ -354,6 +363,25 @@ hold, or holds as text that isn't a number, show the template's defaults.
 The app saves only the sliders you move, so a bean page left open on a
 phone doesn't undo a change made on the display.
 
+### 10. Optional: Scan Bags with Claude
+
+The **Scan the bag** button on the Add page sends the photo to Claude
+(Anthropic's API) from the Worker. Claude reads brand and name from the
+label and uses web search to find the roaster's page for that coffee; the
+Worker then takes the photo the page announces for link previews
+(`og:image`). Nothing is saved until you add the bean, and the shop's photo
+is copied into your R2 bucket then, so the bean doesn't depend on the shop.
+
+1. Create an API key in the [Anthropic Console](https://console.anthropic.com/)
+   (it needs credit on the account). If scans find no shop pages, check that
+   web search is enabled in the Console's settings for the organization.
+2. Add it as a **Secret** named `ANTHROPIC_API_KEY`, the same way as the
+   passphrase.
+
+Without the secret the button doesn't show and `/scan` answers 404. A scan
+uses Claude Opus 5.5 with up to three web searches and costs roughly
+$0.10–0.20; the model is set in `app/lib/scan.server.ts`.
+
 ---
 
 ## Migrating from the Flask Version
@@ -467,6 +495,12 @@ state and two devices never disagree.
   the four recipe values of an open bag within the template's limits —
   nothing archived, no settings, templates, bags or uploads. Unlike the
   login gate this fails closed: no secret, no API.
+- **Scanning sends only the photo.** With `ANTHROPIC_API_KEY` set, a scan
+  sends the bag photo to Anthropic's API, nothing from the database. The
+  key stays a Worker secret and never reaches the browser. The Worker
+  fetches only public `https` addresses on named hosts for the shop page and
+  photo, with timeouts and size caps, and stores a shop photo only if it is
+  JPEG/PNG/WebP/AVIF.
 - **The database is never exposed.** D1 is reachable only through the
   Worker's Drizzle queries; all mutations are POST actions.
 - **Single-user by scope.** There are no accounts or roles — one passphrase
@@ -490,7 +524,8 @@ npm run deploy             # build + deploy from your machine
 
 Put `AUTH_PASSPHRASE=whatever` in `.dev.vars` (gitignored) to exercise the
 login gate locally; leave it unset to skip it. Likewise `DISPLAY_TOKEN=…`
-turns on the display API locally.
+turns on the display API locally, and `ANTHROPIC_API_KEY=…` scanning
+(real API calls, billed).
 
 ---
 
@@ -509,11 +544,13 @@ app/
     image-client.ts      Canvas downscale before upload
     image-types.ts       Photo content types and response headers
     display.ts           Recipes in the display's shape, checks its changes
+    scan.ts              Scan answer format, its checks, the shop page's photo
+    scan.server.ts       Scanning a bag photo with Claude and web search
     template-form.server.ts  Shared recipe-template form parsing
   components/            RecipeCard (sliders), StarRating, TemplateForm,
                          ThemeToggle, carousel dots, icons
   routes/                home, bean, add, archive, settings,
-                         template-new/edit, images (R2 proxy), theme
+                         template-new/edit, images (R2 proxy), scan, theme
 workers/app.ts           Worker entry: login gate + React Router handler
 workers/display-api.ts   Token-protected API for an espresso machine display
 test/                    Unit tests (npm test)
