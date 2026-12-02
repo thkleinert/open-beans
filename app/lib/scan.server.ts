@@ -8,38 +8,46 @@ import { Buffer } from "node:buffer";
 
 import { uploadImage } from "./images.server";
 import {
+  echoableBlocks,
   findProductImage,
   parseReport,
   publicHttpsUrl,
   REPORT_TOOL,
   REPORT_TOOL_NAME,
   SCAN_SYSTEM_PROMPT,
+  servedBlocks,
   type ScanResult,
 } from "./scan";
 
 const MODEL = "claude-opus-5-5";
 const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // the API's limit per image
+const MAX_PHOTO_BASE64 = 5 * 1024 * 1024; // the API's limit per image, counted encoded
 const MAX_TURNS = 4; // web search may pause a turn; a few continuations are plenty
 const MAX_PAGE_BYTES = 1024 * 1024; // the <head> with the product photo comes early
 const MAX_SHOP_IMAGE_BYTES = 8 * 1024 * 1024;
-const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_TIMEOUT_MS = 10_000; // for the headers and the body together
+const MAX_REDIRECTS = 3;
 const SHOP_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 
 export class ScanError extends Error {}
 
+/**
+ * Scanning needs the API key, and the login gate too: without a passphrase the gate is
+ * open and anyone could run up the API bill.
+ */
 export function scanEnabled(): boolean {
-  return Boolean(env.ANTHROPIC_API_KEY);
+  return Boolean(env.ANTHROPIC_API_KEY && env.AUTH_PASSPHRASE);
 }
 
 /** Reads a bag photo and finds the roaster's page and photo for it. */
 export async function scanBag(photo: File): Promise<ScanResult> {
-  if (!env.ANTHROPIC_API_KEY) throw new ScanError("Scanning isn't set up.");
+  if (!scanEnabled()) throw new ScanError("Scanning isn't set up.");
   if (!PHOTO_TYPES.has(photo.type)) throw new ScanError("Use a JPEG, PNG or WebP photo.");
-  if (photo.size === 0 || photo.size > MAX_PHOTO_BYTES) throw new ScanError("The photo is too large.");
+  if (photo.size === 0) throw new ScanError("The photo is empty.");
+  const data = Buffer.from(await photo.arrayBuffer()).toString("base64");
+  if (data.length > MAX_PHOTO_BASE64) throw new ScanError("The photo is too large.");
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: 120_000 });
-  const data = Buffer.from(await photo.arrayBuffer()).toString("base64");
   const messages: Anthropic.Beta.BetaMessageParam[] = [
     {
       role: "user",
@@ -80,7 +88,8 @@ export async function scanBag(photo: File): Promise<ScanResult> {
       throw error;
     }
 
-    const report = response.content.find(
+    // after a decline mid-answer, only the model that took over has the final say
+    const report = servedBlocks(response.content).find(
       (block): block is Anthropic.Beta.BetaToolUseBlock => block.type === "tool_use" && block.name === REPORT_TOOL_NAME,
     );
     if (report) {
@@ -90,7 +99,10 @@ export async function scanBag(photo: File): Promise<ScanResult> {
     }
     if (response.stop_reason === "refusal") throw new ScanError("This photo couldn't be scanned.");
 
-    messages.push({ role: "assistant", content: response.content });
+    messages.push({
+      role: "assistant",
+      content: echoableBlocks(response.content) as Anthropic.Beta.BetaContentBlockParam[],
+    });
     // a paused search turn resumes on its own; an answer without the report gets a nudge
     if (response.stop_reason !== "pause_turn") {
       messages.push({ role: "user", content: `Report what you found with ${REPORT_TOOL_NAME}.` });
@@ -99,19 +111,44 @@ export async function scanBag(photo: File): Promise<ScanResult> {
   throw new ScanError("The scan didn't finish, try again.");
 }
 
-async function fetchWithTimeout(url: string, accept: string): Promise<Response | null> {
+/**
+ * GETs a public https address, following up to MAX_REDIRECTS redirects that each must be
+ * public https too, and reads at most `limit` bytes of the body (all of it or nothing
+ * when `whole`). Null on any failure, a timeout included.
+ */
+async function fetchPublic(
+  url: string,
+  accept: string,
+  limit: number,
+  whole: boolean,
+): Promise<{ url: string; type: string; bytes: Uint8Array<ArrayBuffer> } | null> {
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  let current = publicHttpsUrl(url);
   try {
-    const response = await fetch(url, {
-      headers: { Accept: accept, "User-Agent": "OpenBeans/1.0 (personal coffee journal)" },
-      redirect: "follow",
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    // redirects may only lead to public https addresses as well
-    if (!response.ok || !publicHttpsUrl(response.url || url)) return null;
-    return response;
+    for (let hop = 0; current && hop <= MAX_REDIRECTS; hop++) {
+      const response = await fetch(current, {
+        headers: { Accept: accept, "User-Agent": "OpenBeans/1.0 (personal coffee journal)" },
+        redirect: "manual",
+        signal,
+      });
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel();
+        current = publicHttpsUrl(response.headers.get("location"), current);
+        continue;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        return null;
+      }
+      const bytes = await readLimited(response, limit, whole);
+      if (!bytes) return null;
+      const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+      return { url: current, type, bytes };
+    }
   } catch {
-    return null;
+    // timeouts and dropped connections, while connecting or reading
   }
+  return null;
 }
 
 /** Reads at most `limit` bytes of a body, null when it's longer and must be whole. */
@@ -143,11 +180,9 @@ async function readLimited(response: Response, limit: number, whole: boolean): P
 
 /** The product photo the page announces, "" when it can't be read. */
 async function productImageOf(pageUrl: string): Promise<string> {
-  const response = await fetchWithTimeout(pageUrl, "text/html");
-  if (!response || !(response.headers.get("content-type") ?? "").includes("html")) return "";
-  const bytes = await readLimited(response, MAX_PAGE_BYTES, false);
-  if (!bytes) return "";
-  return findProductImage(new TextDecoder().decode(bytes), response.url || pageUrl);
+  const page = await fetchPublic(pageUrl, "text/html", MAX_PAGE_BYTES, false);
+  if (!page || !page.type.includes("html")) return "";
+  return findProductImage(new TextDecoder().decode(page.bytes), page.url);
 }
 
 /**
@@ -155,14 +190,9 @@ async function productImageOf(pageUrl: string): Promise<string> {
  * shop keeping it. Returns the `/images/<key>` path, null when it can't be fetched.
  */
 export async function saveShopImage(value: FormDataEntryValue | null): Promise<string | null> {
-  const url = publicHttpsUrl(value);
-  if (!url) return null;
-  const response = await fetchWithTimeout(url, "image/*");
-  if (!response) return null;
-  const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-  if (!SHOP_IMAGE_TYPES.has(type)) return null;
-  const bytes = await readLimited(response, MAX_SHOP_IMAGE_BYTES, true);
-  if (!bytes) return null;
-  const extension = type.split("/")[1];
-  return uploadImage(new File([bytes], `shop.${extension === "jpeg" ? "jpg" : extension}`, { type }));
+  if (typeof value !== "string" || !value) return null;
+  const image = await fetchPublic(value, "image/*", MAX_SHOP_IMAGE_BYTES, true);
+  if (!image || !SHOP_IMAGE_TYPES.has(image.type)) return null;
+  const extension = image.type.split("/")[1];
+  return uploadImage(new File([image.bytes], `shop.${extension === "jpeg" ? "jpg" : extension}`, { type: image.type }));
 }

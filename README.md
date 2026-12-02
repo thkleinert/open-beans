@@ -378,7 +378,9 @@ is copied into your R2 bucket then, so the bean doesn't depend on the shop.
 2. Add it as a **Secret** named `ANTHROPIC_API_KEY`, the same way as the
    passphrase.
 
-Without the secret the button doesn't show and `/scan` answers 404. A scan
+Without the secret the button doesn't show and `/scan` answers 404. It also
+stays off while the login gate is open (no `AUTH_PASSPHRASE`), so nobody else
+can run up your API bill. A scan
 uses Claude Opus 5.5 with up to three web searches and costs roughly
 $0.10–0.20; the model is set in `app/lib/scan.server.ts`.
 

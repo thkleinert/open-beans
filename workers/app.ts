@@ -13,6 +13,7 @@ declare global {
   // the `env` of "cloudflare:workers" that app/ reads
   namespace Cloudflare {
     interface Env {
+      AUTH_PASSPHRASE?: string;
       ANTHROPIC_API_KEY?: string;
     }
   }
@@ -151,9 +152,9 @@ export default {
       }
 
       if (!(await isAuthed(request, secret))) {
-        // React Router data requests get a bare 401 instead of a redirect so
-        // client-side navigations fail fast rather than swallowing HTML.
-        if (url.pathname.endsWith(".data")) {
+        // React Router data requests and JSON requests (the bag scan) get a bare
+        // 401 instead of a redirect, so they fail fast rather than swallowing HTML.
+        if (url.pathname.endsWith(".data") || (request.headers.get("Accept") ?? "").includes("application/json")) {
           return new Response("Unauthorized", { status: 401 });
         }
         return Response.redirect(new URL("/login", request.url).toString(), 302);
