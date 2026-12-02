@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link, redirect, useSubmit } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, redirect, useLoaderData, useSubmit } from "react-router";
 
 import type { Route } from "./+types/add";
 import { ThemeToggle } from "../components/ThemeToggle";
@@ -7,9 +7,15 @@ import { getDb } from "../db";
 import { beans } from "../db/schema";
 import { prepareImage } from "../lib/image-client";
 import { uploadImage } from "../lib/images.server";
+import type { ScanResult } from "../lib/scan";
+import { saveShopImage, scanEnabled } from "../lib/scan.server";
 
 export function meta(): Route.MetaDescriptors {
   return [{ title: "Add bean – Open Beans" }];
+}
+
+export function loader() {
+  return { scanEnabled: scanEnabled() };
 }
 
 export async function action({ request }: Route.ActionArgs) {
@@ -18,15 +24,85 @@ export async function action({ request }: Route.ActionArgs) {
   const name = String(form.get("name") ?? "").trim();
   if (!brand || !name) return { error: "Brand and name are required." };
 
-  const imageUrl = await uploadImage(form.get("image"));
+  // an uploaded photo, or the shop's photo a scan found
+  const imageUrl = (await uploadImage(form.get("image"))) ?? (await saveShopImage(form.get("shopImageUrl")));
   const db = getDb();
   await db.insert(beans).values({ brand, name, imageUrl });
   return redirect("/");
 }
 
+type ScanState =
+  | { step: "idle" }
+  | { step: "scanning" }
+  | { step: "done"; result: ScanResult }
+  | { step: "error"; message: string };
+
+const inputClass =
+  "w-full px-4 py-3 min-h-[48px] border border-coffee/15 dark:border-stone-500 rounded-2xl bg-cream dark:bg-stone-700 text-coffee dark:text-stone-200 placeholder-coffee/40 dark:placeholder-stone-500 focus:outline-none focus:ring-2 focus:ring-amber/40 focus:border-amber/50";
+
+/** A photo to pick for the bean, framed when chosen. */
+function PhotoChoice(props: { src: string; label: string; chosen: boolean; onChoose: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={props.onChoose}
+      aria-pressed={props.chosen}
+      className={`flex-1 rounded-2xl p-1.5 border-2 transition-all touch-manipulation ${
+        props.chosen ? "border-amber" : "border-transparent opacity-70 hover:opacity-100"
+      }`}
+    >
+      <img src={props.src} alt={props.label} referrerPolicy="no-referrer" className="w-full aspect-square object-cover rounded-xl" />
+      <span className="block text-sm font-medium text-coffee/80 dark:text-stone-300 mt-1.5">{props.label}</span>
+    </button>
+  );
+}
+
 export default function AddBean() {
+  const { scanEnabled } = useLoaderData<typeof loader>();
   const submit = useSubmit();
   const [submitting, setSubmitting] = useState(false);
+  const [brand, setBrand] = useState("");
+  const [name, setName] = useState("");
+  const [scan, setScan] = useState<ScanState>({ step: "idle" });
+  const [scanPhoto, setScanPhoto] = useState<File | null>(null);
+  const [scanPhotoUrl, setScanPhotoUrl] = useState("");
+  const [photoChoice, setPhotoChoice] = useState<"shop" | "mine">("shop");
+  const scanInput = useRef<HTMLInputElement>(null);
+
+  // the preview of the scanned photo lives as long as the photo
+  useEffect(() => {
+    if (!scanPhoto) return;
+    const url = URL.createObjectURL(scanPhoto);
+    setScanPhotoUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [scanPhoto]);
+
+  const handleScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // the same photo can be scanned again
+    if (!file) return;
+    setScan({ step: "scanning" });
+    const photo = await prepareImage(file);
+    setScanPhoto(photo);
+    const body = new FormData();
+    body.set("photo", photo);
+    try {
+      const response = await fetch("/scan", { method: "POST", body });
+      const data = (await response.json().catch(() => null)) as (ScanResult & { error?: string }) | null;
+      if (!response.ok || !data || data.error) {
+        setScan({ step: "error", message: data?.error ?? "The scan didn't work, try again." });
+        return;
+      }
+      if (data.brand) setBrand(data.brand);
+      if (data.name) setName(data.name);
+      setPhotoChoice(data.shopImageUrl ? "shop" : "mine");
+      setScan({ step: "done", result: data });
+    } catch {
+      setScan({ step: "error", message: "No connection, try again." });
+    }
+  };
+
+  const result = scan.step === "done" ? scan.result : null;
 
   // Intercept the submit so the photo can be downscaled client-side first.
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -38,6 +114,10 @@ export default function AddBean() {
     const image = formData.get("image");
     if (image instanceof File && image.size > 0) {
       formData.set("image", await prepareImage(image));
+    } else if (result?.shopImageUrl && photoChoice === "shop") {
+      formData.set("shopImageUrl", result.shopImageUrl);
+    } else if (scanPhoto) {
+      formData.set("image", scanPhoto);
     }
     submit(formData, { method: "post", encType: "multipart/form-data" });
   };
@@ -56,6 +136,49 @@ export default function AddBean() {
             Add bean
           </h1>
           <form method="post" encType="multipart/form-data" onSubmit={handleSubmit}>
+            {scanEnabled && (
+              <div className="mb-8">
+                <input
+                  ref={scanInput}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleScan}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => scanInput.current?.click()}
+                  disabled={scan.step === "scanning"}
+                  className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-amber-dim dark:bg-amber-500/20 text-amber dark:text-amber-200 font-display font-bold hover:opacity-95 active:scale-[0.98] transition-all touch-manipulation disabled:opacity-60"
+                >
+                  {scan.step === "scanning"
+                    ? "Reading the bag…"
+                    : scan.step === "idle"
+                      ? "Scan the bag"
+                      : "Scan again"}
+                </button>
+                <p className="text-sm text-coffee/60 dark:text-stone-400 mt-2" aria-live="polite">
+                  {scan.step === "idle" && "Take a photo of the label: brand, name and the shop's photo get filled in."}
+                  {scan.step === "scanning" && "Reading the label and looking for the roaster's page, this takes up to a minute."}
+                  {scan.step === "error" && <span className="text-red-600 dark:text-red-400">{scan.message}</span>}
+                  {result &&
+                    (result.brand || result.name
+                      ? "Check what was read and fix anything that's off."
+                      : "The label couldn't be read, fill in brand and name below.")}
+                  {result?.productUrl && (
+                    <>
+                      {" "}
+                      Found on{" "}
+                      <a href={result.productUrl} target="_blank" rel="noreferrer noopener" className="underline">
+                        {new URL(result.productUrl).hostname}
+                      </a>
+                      .
+                    </>
+                  )}
+                </p>
+              </div>
+            )}
             <div className="mb-5">
               <label
                 htmlFor="brand"
@@ -68,7 +191,10 @@ export default function AddBean() {
                 type="text"
                 name="brand"
                 required
-                className="w-full px-4 py-3 min-h-[48px] border border-coffee/15 dark:border-stone-500 rounded-2xl bg-cream dark:bg-stone-700 text-coffee dark:text-stone-200 placeholder-coffee/40 dark:placeholder-stone-500 focus:outline-none focus:ring-2 focus:ring-amber/40 focus:border-amber/50"
+                maxLength={100}
+                value={brand}
+                onChange={(e) => setBrand(e.target.value)}
+                className={inputClass}
               />
             </div>
             <div className="mb-5">
@@ -83,15 +209,39 @@ export default function AddBean() {
                 type="text"
                 name="name"
                 required
-                className="w-full px-4 py-3 min-h-[48px] border border-coffee/15 dark:border-stone-500 rounded-2xl bg-cream dark:bg-stone-700 text-coffee dark:text-stone-200 placeholder-coffee/40 dark:placeholder-stone-500 focus:outline-none focus:ring-2 focus:ring-amber/40 focus:border-amber/50"
+                maxLength={100}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className={inputClass}
               />
             </div>
+            {scanPhotoUrl && result && (
+              <div className="mb-5">
+                <p className="block text-sm font-medium text-coffee/80 dark:text-stone-400 mb-2">Photo</p>
+                <div className="flex gap-3">
+                  {result.shopImageUrl && (
+                    <PhotoChoice
+                      src={result.shopImageUrl}
+                      label="From the shop"
+                      chosen={photoChoice === "shop"}
+                      onChoose={() => setPhotoChoice("shop")}
+                    />
+                  )}
+                  <PhotoChoice
+                    src={scanPhotoUrl}
+                    label="Your photo"
+                    chosen={photoChoice === "mine" || !result.shopImageUrl}
+                    onChoose={() => setPhotoChoice("mine")}
+                  />
+                </div>
+              </div>
+            )}
             <div className="mb-8">
               <label
                 htmlFor="image"
                 className="block text-sm font-medium text-coffee/80 dark:text-stone-400 mb-2"
               >
-                Image
+                {result ? "Or a different image" : "Image"}
               </label>
               <input
                 id="image"

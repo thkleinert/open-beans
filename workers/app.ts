@@ -7,6 +7,14 @@ declare global {
     AUTH_PASSPHRASE?: string;
     /** Bearer token of the espresso machine display, see display-api.ts. Unset = no display API. */
     DISPLAY_TOKEN?: string;
+    /** Anthropic API key for scanning bags, see app/lib/scan.server.ts. Unset = no scanning. */
+    ANTHROPIC_API_KEY?: string;
+  }
+  // the `env` of "cloudflare:workers" that app/ reads
+  namespace Cloudflare {
+    interface Env {
+      ANTHROPIC_API_KEY?: string;
+    }
   }
 }
 
