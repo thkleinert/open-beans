@@ -30,5 +30,30 @@
 			"binding": "IMAGES",
 			"bucket_name": "open-beans-images"
 		}
-	]
+	],
+	// Second, fully separate instance (own Worker, D1, R2, passphrase).
+	// Bindings don't inherit into environments, so they are repeated here.
+	// Build with CLOUDFLARE_ENV=second (see README, "Host a Second Instance").
+	// Its custom domain is attached in the dashboard, like the main instance's.
+	"env": {
+		"second": {
+			"name": "open-beans-2",
+			"workers_dev": false,
+			"preview_urls": false,
+			"d1_databases": [
+				{
+					"binding": "DB",
+					"database_name": "open-beans-2-db",
+					"database_id": "684e7535-06b0-411e-8c61-c14c896bd19b",
+					"migrations_dir": "./drizzle"
+				}
+			],
+			"r2_buckets": [
+				{
+					"binding": "IMAGES",
+					"bucket_name": "open-beans-2-images"
+				}
+			]
+		}
+	}
 }

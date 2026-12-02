@@ -45,6 +45,7 @@ run, nothing to back up, installs like an app.
   - [5. Deploy](#5-deploy)
   - [6. Add a Custom Domain](#6-add-a-custom-domain)
   - [7. Turn On the Login Gate](#7-turn-on-the-login-gate)
+  - [8. Optional: Host a Second Instance](#8-optional-host-a-second-instance)
 - [Migrating from the Flask Version](#migrating-from-the-flask-version)
 - [Install It Like an App](#-install-it-like-an-app)
 - [Security Model](#security-model)
@@ -261,6 +262,46 @@ keyboard. It takes effect immediately — no redeploy.
 
 Until the secret exists the gate is off (fail-open), so a fresh deploy can
 never lock you out.
+
+### 8. Optional: Host a Second Instance
+
+The app is single-user, so a friend gets their own instance — separate
+Worker, D1 database, R2 bucket and passphrase — defined as a Wrangler
+environment in [`wrangler.jsonc`](wrangler.jsonc) (see `env.second`).
+D1 and R2 bindings don't inherit into environments, so they're repeated
+there. As with the main instance, the custom domain is attached in the
+dashboard rather than in the config.
+
+The Cloudflare Vite plugin picks the environment **at build time**, so
+select it with `CLOUDFLARE_ENV` when building; `wrangler deploy` then
+deploys whatever was built (don't pass `--env` to it).
+
+**Setting one up:**
+
+1. Copy the `env` block under a new name, then create its D1 database and
+   R2 bucket and fill in their names and the `database_id`.
+2. `CLOUDFLARE_ENV=<env> npm run build && npx wrangler deploy` — with no
+   domain attached, the Worker isn't reachable yet.
+3. `npx wrangler secret put AUTH_PASSPHRASE --name <worker-name>`. The login
+   gate is off until this secret exists, so set it **before** attaching a
+   domain.
+4. Attach the custom domain (Worker → **Settings → Domains & Routes**).
+
+**Push-to-deploy:** in the dashboard, connect the same repository to the
+new Worker (**Settings → Build**) with:
+
+| Setting | Value |
+|---|---|
+| Build command | `CLOUDFLARE_ENV=<env> npm run build` |
+| Deploy command | `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy` |
+
+Every push to `main` then builds, migrates and deploys each instance
+independently. To deploy by hand instead:
+
+```bash
+npm run deploy:all                  # both instances
+npm run db:migrate:remote:all       # apply pending migrations to both DBs
+```
 
 ---
 

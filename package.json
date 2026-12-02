@@ -7,11 +7,14 @@
     "dev": "react-router dev",
     "typecheck": "wrangler types && react-router typegen && tsc -b",
     "deploy": "npm run build && wrangler deploy",
+    "deploy:second": "CLOUDFLARE_ENV=second npm run build && wrangler deploy",
+    "deploy:all": "npm run deploy && npm run deploy:second",
     "preview": "npm run build && vite preview",
     "cf-typegen": "wrangler types",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "db:migrate:remote:all": "npm run db:migrate:remote && wrangler d1 migrations apply DB --remote --env second",
     "postinstall": "wrangler types"
   },
   "dependencies": {
