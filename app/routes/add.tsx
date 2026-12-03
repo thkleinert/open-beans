@@ -44,6 +44,9 @@ type ScanState =
 const SCAN_TIMEOUT_MS = 180_000; // a little longer than the Worker's own limit
 // what /scan reads and the bean's photo can be; anything else isn't kept
 const SCAN_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+// what a bean's photo can be, as images.server.ts takes it
+const PHOTO_TYPES = new Set([...SCAN_PHOTO_TYPES, "image/avif"]);
+const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 
 /** The photo saved with the bean: the shop's, the scanned one, or a file picked below. */
 type PhotoChoiceKind = "shop" | "mine" | "file";
@@ -79,6 +82,9 @@ export default function AddBean() {
   }, [actionData]);
   const [brand, setBrand] = useState("");
   const [name, setName] = useState("");
+  // the fields as last rendered, for the scan handler, which outlives a render
+  const fields = useRef({ brand, name });
+  fields.current = { brand, name };
   const [scan, setScan] = useState<ScanState>({ step: "idle" });
   // the scan of the photo shown, null until it worked
   const [result, setResult] = useState<ScanResult | null>(null);
@@ -91,6 +97,7 @@ export default function AddBean() {
   const [tileChoice, setTileChoice] = useState<"shop" | "mine">("shop");
   const scanInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
+  const [fileError, setFileError] = useState("");
 
   // the preview of the scanned photo lives as long as the photo
   useEffect(() => {
@@ -110,14 +117,15 @@ export default function AddBean() {
     setScan({ step: "scanning" });
     // a new bag: what the last scan found goes, what the user typed stays
     setResult(null);
-    setBrand((current) => (current === filled.current.brand ? "" : current));
-    setName((current) => (current === filled.current.name ? "" : current));
+    if (filled.current.brand && fields.current.brand === filled.current.brand) setBrand("");
+    if (filled.current.name && fields.current.name === filled.current.name) setName("");
     filled.current = { brand: "", name: "" };
     const photo = await prepareImage(file);
-    if (!SCAN_PHOTO_TYPES.has(photo.type)) {
-      // e.g. HEIC from a desktop browser: it couldn't be read or saved with the bean
+    if (!SCAN_PHOTO_TYPES.has(photo.type) || photo.size > MAX_PHOTO_BYTES) {
+      // e.g. HEIC from a desktop browser, or a huge GIF: not kept, since it couldn't be
+      // scanned and mostly not saved either
       setScanPhoto(null);
-      setScan({ step: "error", message: "This photo's format can't be used, take it as a JPEG or PNG." });
+      setScan({ step: "error", message: "This photo can't be scanned, take it as a JPEG or PNG." });
       return;
     }
     setScanPhoto(photo);
@@ -145,10 +153,15 @@ export default function AddBean() {
         setScan({ step: "error", message: data?.error ?? "The scan didn't work, try again." });
         return;
       }
-      // only into fields still empty, so typing during the scan stays
-      setBrand((current) => (current ? current : data.brand));
-      setName((current) => (current ? current : data.name));
-      filled.current = { brand: data.brand, name: data.name };
+      // only into fields still empty, so typing during the scan stays; remembered only
+      // where it was filled in, so a rescan never clears the user's own text
+      const fill = {
+        brand: fields.current.brand ? "" : data.brand,
+        name: fields.current.name ? "" : data.name,
+      };
+      if (fill.brand) setBrand(fill.brand);
+      if (fill.name) setName(fill.name);
+      filled.current = fill;
       choose(data.shopImageUrl ? "shop" : "mine");
       setResult(data);
       setScan({ step: "done" });
@@ -159,12 +172,14 @@ export default function AddBean() {
   };
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setFileError("");
     setPhotoChoice(e.target.files?.length ? "file" : tileChoice);
   };
 
   const chooseTile = (choice: "shop" | "mine") => {
     // a tile wins over a file picked below, so that file goes
     if (imageInput.current) imageInput.current.value = "";
+    setFileError("");
     setTileChoice(choice);
     setPhotoChoice(choice);
   };
@@ -178,7 +193,14 @@ export default function AddBean() {
     const formData = new FormData(formEl);
     const image = formData.get("image");
     if (image instanceof File && image.size > 0) {
-      formData.set("image", await prepareImage(image));
+      const prepared = await prepareImage(image);
+      if (!PHOTO_TYPES.has(prepared.type) || prepared.size > MAX_PHOTO_BYTES) {
+        // it would be dropped on the server without a word
+        setFileError("This image can't be saved, use a JPEG, PNG, WebP, GIF or AVIF of up to 8 MB.");
+        setSubmitting(false);
+        return;
+      }
+      formData.set("image", prepared);
     } else if (scanPhoto) {
       if (result?.shopImageUrl && photoChoice === "shop") {
         formData.set("shopImageUrl", result.shopImageUrl);
@@ -321,6 +343,11 @@ export default function AddBean() {
                 onChange={handleFile}
                 className="w-full px-4 py-3 min-h-[48px] border border-coffee/15 dark:border-stone-500 rounded-2xl bg-cream dark:bg-stone-700 text-coffee dark:text-stone-200 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:bg-amber-dim file:dark:bg-amber-500/20 file:text-amber file:dark:text-amber-200 file:font-semibold file:cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber/40 touch-manipulation"
               />
+              {fileError && (
+                <p role="alert" className="text-sm text-red-600 dark:text-red-400 mt-2">
+                  {fileError}
+                </p>
+              )}
             </div>
             {actionData?.error && (
               <p role="alert" className="text-sm text-red-600 dark:text-red-400 mb-4">
