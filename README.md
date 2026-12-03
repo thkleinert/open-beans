@@ -305,7 +305,14 @@ new Worker (**Settings → Build**) with:
 | Setting | Value |
 |---|---|
 | Build command | `CLOUDFLARE_ENV=<env> npm run build` |
-| Deploy command | `npx wrangler d1 migrations apply DB --remote && npx wrangler deploy` |
+| Deploy command | `npx wrangler d1 migrations apply DB --remote --env <env> && npx wrangler deploy` |
+
+The `--env` on the migration step matters: unlike `wrangler deploy`,
+`wrangler d1 migrations` doesn't follow the build output's config and
+always reads `wrangler.jsonc` itself. Without `--env` it would migrate the
+**main** instance's database (usually already done, so it reports "No
+migrations to apply") and then deploy code expecting a schema the second
+database doesn't have yet.
 
 Every push to `main` then builds, migrates and deploys each instance
 independently. To deploy by hand instead:
