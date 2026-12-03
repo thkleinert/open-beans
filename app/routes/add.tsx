@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, redirect, useLoaderData, useSubmit } from "react-router";
+import { Link, redirect, useActionData, useLoaderData, useSubmit } from "react-router";
 
 import type { Route } from "./+types/add";
 import { ThemeToggle } from "../components/ThemeToggle";
@@ -38,8 +38,13 @@ export async function action({ request }: Route.ActionArgs) {
 type ScanState =
   | { step: "idle" }
   | { step: "scanning" }
-  | { step: "done"; result: ScanResult }
+  | { step: "done" }
   | { step: "error"; message: string };
+
+const SCAN_TIMEOUT_MS = 180_000; // a little longer than the Worker's own limit
+
+/** The photo saved with the bean: the shop's, the scanned one, or a file picked below. */
+type PhotoChoiceKind = "shop" | "mine" | "file";
 
 const inputClass =
   "w-full px-4 py-3 min-h-[48px] border border-coffee/15 dark:border-stone-500 rounded-2xl bg-cream dark:bg-stone-700 text-coffee dark:text-stone-200 placeholder-coffee/40 dark:placeholder-stone-500 focus:outline-none focus:ring-2 focus:ring-amber/40 focus:border-amber/50";
@@ -63,15 +68,25 @@ function PhotoChoice(props: { src: string; label: string; chosen: boolean; onCho
 
 export default function AddBean() {
   const { scanEnabled } = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>();
   const submit = useSubmit();
   const [submitting, setSubmitting] = useState(false);
+  // an answer from the action means it didn't redirect: the bean wasn't added
+  useEffect(() => {
+    if (actionData) setSubmitting(false);
+  }, [actionData]);
   const [brand, setBrand] = useState("");
   const [name, setName] = useState("");
   const [scan, setScan] = useState<ScanState>({ step: "idle" });
+  // the last scan that worked; a failed scan after it keeps it
+  const [result, setResult] = useState<ScanResult | null>(null);
   const [scanPhoto, setScanPhoto] = useState<File | null>(null);
   const [scanPhotoUrl, setScanPhotoUrl] = useState("");
-  const [photoChoice, setPhotoChoice] = useState<"shop" | "mine">("shop");
+  const [photoChoice, setPhotoChoice] = useState<PhotoChoiceKind>("shop");
+  // what the shop and scan tiles fall back to when a picked file is cleared again
+  const [tileChoice, setTileChoice] = useState<"shop" | "mine">("shop");
   const scanInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
 
   // the preview of the scanned photo lives as long as the photo
   useEffect(() => {
@@ -88,10 +103,21 @@ export default function AddBean() {
     setScan({ step: "scanning" });
     const photo = await prepareImage(file);
     setScanPhoto(photo);
+    // the new photo is the one to keep unless a scan finds the shop's
+    const choose = (choice: "shop" | "mine") => {
+      setTileChoice(choice);
+      setPhotoChoice((current) => (current === "file" ? current : choice));
+    };
+    choose("mine");
     const body = new FormData();
     body.set("photo", photo);
     try {
-      const response = await fetch("/scan", { method: "POST", body, headers: { Accept: "application/json" } });
+      const response = await fetch("/scan", {
+        method: "POST",
+        body,
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(SCAN_TIMEOUT_MS),
+      });
       if (response.status === 401) {
         setScan({ step: "error", message: "Your login has expired. Reload the page and log in again." });
         return;
@@ -103,14 +129,25 @@ export default function AddBean() {
       }
       if (data.brand) setBrand(data.brand);
       if (data.name) setName(data.name);
-      setPhotoChoice(data.shopImageUrl ? "shop" : "mine");
-      setScan({ step: "done", result: data });
-    } catch {
-      setScan({ step: "error", message: "No connection, try again." });
+      choose(data.shopImageUrl ? "shop" : "mine");
+      setResult(data);
+      setScan({ step: "done" });
+    } catch (error) {
+      const timedOut = error instanceof DOMException && error.name === "TimeoutError";
+      setScan({ step: "error", message: timedOut ? "The scan took too long, try again." : "No connection, try again." });
     }
   };
 
-  const result = scan.step === "done" ? scan.result : null;
+  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setPhotoChoice(e.target.files?.length ? "file" : tileChoice);
+  };
+
+  const chooseTile = (choice: "shop" | "mine") => {
+    // a tile wins over a file picked below, so that file goes
+    if (imageInput.current) imageInput.current.value = "";
+    setTileChoice(choice);
+    setPhotoChoice(choice);
+  };
 
   // Intercept the submit so the photo can be downscaled client-side first.
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -122,8 +159,8 @@ export default function AddBean() {
     const image = formData.get("image");
     if (image instanceof File && image.size > 0) {
       formData.set("image", await prepareImage(image));
-    } else if (result && scanPhoto) {
-      if (result.shopImageUrl && photoChoice === "shop") {
+    } else if (scanPhoto) {
+      if (result?.shopImageUrl && photoChoice === "shop") {
         formData.set("shopImageUrl", result.shopImageUrl);
         formData.set("scanPhoto", scanPhoto); // used if the shop's photo can't be fetched
       } else {
@@ -171,13 +208,14 @@ export default function AddBean() {
                 </button>
                 <p className="text-sm text-coffee/60 dark:text-stone-400 mt-2" aria-live="polite">
                   {scan.step === "idle" && "Take a photo of the label: brand, name and the shop's photo get filled in."}
-                  {scan.step === "scanning" && "Reading the label and looking for the roaster's page, this takes up to a minute."}
+                  {scan.step === "scanning" && "Reading the label and looking for the roaster's page, this usually takes under a minute."}
                   {scan.step === "error" && <span className="text-red-600 dark:text-red-400">{scan.message}</span>}
-                  {result &&
+                  {scan.step === "error" && scanPhoto && " Your photo is kept for the bean."}
+                  {scan.step === "done" && result &&
                     (result.brand || result.name
                       ? "Check what was read and fix anything that's off."
                       : "The label couldn't be read, fill in brand and name below.")}
-                  {result?.productUrl && (
+                  {scan.step === "done" && result?.productUrl && (
                     <>
                       {" "}
                       Found on{" "}
@@ -226,23 +264,23 @@ export default function AddBean() {
                 className={inputClass}
               />
             </div>
-            {scanPhotoUrl && result && (
+            {scanPhotoUrl && scan.step !== "scanning" && (
               <div className="mb-5">
                 <p className="block text-sm font-medium text-coffee/80 dark:text-stone-400 mb-2">Photo</p>
                 <div className="flex gap-3">
-                  {result.shopImageUrl && (
+                  {result?.shopImageUrl && (
                     <PhotoChoice
                       src={result.shopImageUrl}
                       label="From the shop"
                       chosen={photoChoice === "shop"}
-                      onChoose={() => setPhotoChoice("shop")}
+                      onChoose={() => chooseTile("shop")}
                     />
                   )}
                   <PhotoChoice
                     src={scanPhotoUrl}
                     label="Your photo"
-                    chosen={photoChoice === "mine" || !result.shopImageUrl}
-                    onChoose={() => setPhotoChoice("mine")}
+                    chosen={photoChoice === "mine" || (photoChoice === "shop" && !result?.shopImageUrl)}
+                    onChoose={() => chooseTile("mine")}
                   />
                 </div>
               </div>
@@ -252,16 +290,23 @@ export default function AddBean() {
                 htmlFor="image"
                 className="block text-sm font-medium text-coffee/80 dark:text-stone-400 mb-2"
               >
-                {result ? "Or a different image" : "Image"}
+                {scanPhotoUrl ? "Or a different image" : "Image"}
               </label>
               <input
                 id="image"
                 type="file"
                 name="image"
                 accept="image/*"
+                ref={imageInput}
+                onChange={handleFile}
                 className="w-full px-4 py-3 min-h-[48px] border border-coffee/15 dark:border-stone-500 rounded-2xl bg-cream dark:bg-stone-700 text-coffee dark:text-stone-200 file:mr-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:bg-amber-dim file:dark:bg-amber-500/20 file:text-amber file:dark:text-amber-200 file:font-semibold file:cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber/40 touch-manipulation"
               />
             </div>
+            {actionData?.error && (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400 mb-4">
+                {actionData.error}
+              </p>
+            )}
             <div className="flex flex-wrap justify-end gap-3">
               <Link
                 to="/"

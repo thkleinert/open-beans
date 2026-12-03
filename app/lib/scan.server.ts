@@ -23,6 +23,7 @@ const MODEL = "claude-opus-5-5";
 const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_PHOTO_BASE64 = 5 * 1024 * 1024; // the API's limit per image, counted encoded
 const MAX_TURNS = 4; // web search may pause a turn; a few continuations are plenty
+const SCAN_DEADLINE_MS = 150_000; // for the whole scan, every turn and retry included
 const MAX_PAGE_BYTES = 1024 * 1024; // the <head> with the product photo comes early
 const MAX_SHOP_IMAGE_BYTES = 8 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000; // for the headers and the body together
@@ -42,12 +43,15 @@ export function scanEnabled(): boolean {
 /** Reads a bag photo and finds the roaster's page and photo for it. */
 export async function scanBag(photo: File): Promise<ScanResult> {
   if (!scanEnabled()) throw new ScanError("Scanning isn't set up.");
-  if (!PHOTO_TYPES.has(photo.type)) throw new ScanError("Use a JPEG, PNG or WebP photo.");
+  if (!PHOTO_TYPES.has(photo.type)) throw new ScanError("Use a JPEG, PNG, WebP or GIF photo.");
   if (photo.size === 0) throw new ScanError("The photo is empty.");
+  // base64 makes it a third larger; checked before reading it all
+  if (Math.ceil(photo.size / 3) * 4 > MAX_PHOTO_BASE64) throw new ScanError("The photo is too large.");
   const data = Buffer.from(await photo.arrayBuffer()).toString("base64");
   if (data.length > MAX_PHOTO_BASE64) throw new ScanError("The photo is too large.");
 
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, timeout: 120_000 });
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1 });
+  const deadline = AbortSignal.timeout(SCAN_DEADLINE_MS);
   const messages: Anthropic.Beta.BetaMessageParam[] = [
     {
       role: "user",
@@ -77,8 +81,13 @@ export async function scanBag(photo: File): Promise<ScanResult> {
         // if a safety classifier declines, the API retries on a model it picks
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",
-      });
+      }, { signal: deadline });
     } catch (error) {
+      if (error instanceof Anthropic.APIUserAbortError) throw new ScanError("The scan took too long, try again.");
+      if (error instanceof Anthropic.BadRequestError) {
+        console.error("scan: request refused", error);
+        throw new ScanError("This photo couldn't be read, try another one.");
+      }
       if (error instanceof Anthropic.RateLimitError) throw new ScanError("Too many scans just now, try again in a minute.");
       if (error instanceof Anthropic.AuthenticationError) throw new ScanError("The Anthropic API key isn't valid.");
       if (error instanceof Anthropic.APIError || error instanceof Anthropic.APIConnectionError) {
@@ -190,7 +199,8 @@ async function productImageOf(pageUrl: string): Promise<string> {
  * shop keeping it. Returns the `/images/<key>` path, null when it can't be fetched.
  */
 export async function saveShopImage(value: FormDataEntryValue | null): Promise<string | null> {
-  if (typeof value !== "string" || !value) return null;
+  // only behind the login with scanning on, so nobody else can make the Worker fetch things
+  if (!scanEnabled() || typeof value !== "string" || !value) return null;
   const image = await fetchPublic(value, "image/*", MAX_SHOP_IMAGE_BYTES, true);
   if (!image || !SHOP_IMAGE_TYPES.has(image.type)) return null;
   const extension = image.type.split("/")[1];
