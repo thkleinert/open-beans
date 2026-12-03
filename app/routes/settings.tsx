@@ -31,7 +31,7 @@ import {
 } from "../components/icons";
 import { getAppSettings, getDb, shelfOrder, templateOrder } from "../db";
 import { appSettings, beans, recipes, recipeTemplates, tags } from "../db/schema";
-import { mergeOrder, parseIdList } from "../lib/shelf";
+import { parseIdList, positionChanges } from "../lib/shelf";
 
 export function meta(): Route.MetaDescriptors {
   return [{ title: "Settings – Open Beans" }];
@@ -135,19 +135,17 @@ export async function action({ request }: Route.ActionArgs) {
     return null;
   }
 
-  // Both reorders merge the posted ids with the current list (see mergeOrder) and write
-  // every position in one batch, so a reload mid-save never shows a half-applied order.
+  // Both reorders merge the posted ids with the current list and write only the positions
+  // that change (see positionChanges), in one batch so a reload mid-save never shows a
+  // half-applied order.
   if (intent === "reorder-templates") {
     const requested = parseIdList(form.get("ids"));
     if (requested) {
       const current = await db
-        .select({ id: recipeTemplates.id })
+        .select({ id: recipeTemplates.id, position: recipeTemplates.position })
         .from(recipeTemplates)
         .orderBy(...templateOrder);
-      const [first, ...rest] = mergeOrder(
-        current.map((t) => t.id),
-        requested,
-      ).map((id, position) =>
+      const [first, ...rest] = positionChanges(current, requested).map(({ id, position }) =>
         db.update(recipeTemplates).set({ position }).where(eq(recipeTemplates.id, id)),
       );
       if (first) await db.batch([first, ...rest]);
@@ -158,15 +156,14 @@ export async function action({ request }: Route.ActionArgs) {
   if (intent === "reorder-beans") {
     const requested = parseIdList(form.get("ids"));
     if (requested) {
-      const open = await db
-        .select({ id: beans.id })
+      const current = await db
+        .select({ id: beans.id, position: beans.position })
         .from(beans)
         .where(eq(beans.isArchived, false))
         .orderBy(...shelfOrder);
-      const [first, ...rest] = mergeOrder(
-        open.map((b) => b.id),
-        requested,
-      ).map((id, position) => db.update(beans).set({ position }).where(eq(beans.id, id)));
+      const [first, ...rest] = positionChanges(current, requested).map(({ id, position }) =>
+        db.update(beans).set({ position }).where(eq(beans.id, id)),
+      );
       if (first) await db.batch([first, ...rest]);
     }
     return null;
@@ -417,12 +414,14 @@ function SortableBeanRow({ bean }: { bean: ShelfBean }) {
  * Local order for a drag-and-drop list: on drop, moves the item and posts the new order of
  * ids under `intent`. Saves go out one at a time: a drop while one is in flight is queued
  * (only the latest order is kept) and sent when it finishes, so the server can't apply two
- * reorders out of order. The loader's order is adopted only once nothing is pending, so a
- * revalidation from an earlier save never flashes an older order.
+ * reorders out of order. The loader's order is adopted only once nothing is pending and no
+ * drag is in progress, so neither a revalidation from an earlier save nor one from another
+ * form on the page swaps the list out from under the user.
  */
 function useSortableOrder<T extends { id: number }>(items: T[], intent: string) {
   const fetcher = useFetcher();
   const [order, setOrder] = useState(items);
+  const [dragging, setDragging] = useState(false);
   const queued = useRef<number[] | null>(null);
   const busy = fetcher.state !== "idle";
 
@@ -430,8 +429,8 @@ function useSortableOrder<T extends { id: number }>(items: T[], intent: string) 
     fetcher.submit({ intent, ids: JSON.stringify(ids) }, { method: "post" });
 
   useEffect(() => {
-    if (!busy && !queued.current) setOrder(items);
-  }, [items, busy]);
+    if (!busy && !dragging && !queued.current) setOrder(items);
+  }, [items, busy, dragging]);
 
   useEffect(() => {
     if (busy || !queued.current) return;
@@ -441,6 +440,7 @@ function useSortableOrder<T extends { id: number }>(items: T[], intent: string) 
   }, [busy]); // runs when a save ends; `save` is deliberately not a dependency
 
   const onDragEnd = (event: DragEndEvent) => {
+    setDragging(false);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     const oldIndex = order.findIndex((item) => item.id === active.id);
@@ -453,15 +453,20 @@ function useSortableOrder<T extends { id: number }>(items: T[], intent: string) 
     else save(ids);
   };
 
-  return [order, onDragEnd] as const;
+  const handlers = {
+    onDragStart: () => setDragging(true),
+    onDragCancel: () => setDragging(false),
+    onDragEnd,
+  };
+  return [order, handlers] as const;
 }
 
 export default function Settings({ loaderData }: Route.ComponentProps) {
-  const [templateList, onTemplateDragEnd] = useSortableOrder(
+  const [templateList, templateDragHandlers] = useSortableOrder(
     loaderData.templates,
     "reorder-templates",
   );
-  const [beanOrder, onBeanDragEnd] = useSortableOrder(loaderData.beans, "reorder-beans");
+  const [beanOrder, beanDragHandlers] = useSortableOrder(loaderData.beans, "reorder-beans");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -520,7 +525,7 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
             id="shelf-order"
             sensors={sensors}
             collisionDetection={closestCenter}
-            onDragEnd={onBeanDragEnd}
+            {...beanDragHandlers}
           >
             <SortableContext
               items={beanOrder.map((b) => b.id)}
@@ -583,7 +588,7 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
           id="template-order"
           sensors={sensors}
           collisionDetection={closestCenter}
-          onDragEnd={onTemplateDragEnd}
+          {...templateDragHandlers}
         >
           <SortableContext
             items={templateList.map((t) => t.id)}

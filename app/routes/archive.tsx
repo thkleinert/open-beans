@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { useState } from "react";
 import { Link, useFetcher } from "react-router";
 
@@ -41,11 +41,12 @@ export async function action({ request }: Route.ActionArgs) {
   if (form.get("intent") === "unarchive") {
     const beanId = Number(form.get("bean_id"));
     if (Number.isInteger(beanId)) {
-      // a restored bag goes to the end of the shelf, like a new one
+      // a restored bag goes to the end of the shelf, like a new one; a bean that is already
+      // open (stale tab, double tap) is left where it is
       await getDb()
         .update(beans)
         .set({ isArchived: false, position: endOfShelf })
-        .where(eq(beans.id, beanId));
+        .where(and(eq(beans.id, beanId), eq(beans.isArchived, true)));
     }
   }
   return null;

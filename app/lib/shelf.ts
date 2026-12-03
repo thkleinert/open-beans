@@ -25,3 +25,20 @@ export function mergeOrder(currentIds: number[], requested: number[]): number[] 
   const placed = new Set(ordered);
   return [...ordered, ...currentIds.filter((id) => !placed.has(id))];
 }
+
+/**
+ * The position updates that store the requested order (see mergeOrder): only the rows whose
+ * position actually changes, so a drop writes a few rows rather than the whole list.
+ */
+export function positionChanges(
+  current: { id: number; position: number | null }[],
+  requested: number[],
+): { id: number; position: number }[] {
+  const was = new Map(current.map((row) => [row.id, row.position]));
+  return mergeOrder(
+    current.map((row) => row.id),
+    requested,
+  )
+    .map((id, position) => ({ id, position }))
+    .filter(({ id, position }) => was.get(id) !== position);
+}

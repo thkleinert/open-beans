@@ -81,4 +81,4 @@ export const templateOrder = [asc(schema.recipeTemplates.position), asc(schema.r
  * that uses it. Archived beans don't count: their positions only matter again on restore,
  * which moves them to the end anyway.
  */
-export const endOfShelf = sql<number>`(select coalesce(max("position"), -1) + 1 from "bean" where "is_archived" = 0)`;
+export const endOfShelf = sql<number>`(select coalesce(max(${schema.beans.position}), -1) + 1 from ${schema.beans} where ${schema.beans.isArchived} = 0)`;

@@ -66,7 +66,9 @@ run, nothing to back up, installs like an app.
 Every bag you're currently brewing is a full-height card in a snap-scrolling
 carousel: photo of the bag, a 1–3 star rating, and pills showing which brew
 styles you've dialled in for it. Swipe between bags, tap one to get to its
-recipes — and when a bag is empty, one tap archives it.
+recipes — and when a bag is empty, one tap archives it. New bags join the
+end of the shelf; drag them into the order you like under **Settings →
+Shelf order**.
 
 <br clear="right" />
 
@@ -177,7 +179,7 @@ flowchart LR
 | Database | Cloudflare D1 (SQLite) via Drizzle ORM, migrations via `drizzle-kit` + `wrangler` |
 | Photos | Cloudflare R2, private bucket; client-side canvas downscale before upload |
 | Styling | Tailwind CSS 4, the original app's design tokens ported to `@theme` |
-| Drag & drop | dnd-kit (template reordering) |
+| Drag & drop | dnd-kit (shelf order and template reordering) |
 | Auth | Hand-rolled passphrase gate in the Worker — HMAC-signed year-long cookie |
 | CI/CD | Cloudflare Workers Builds — build, apply D1 migrations, deploy on push |
 
@@ -355,7 +357,8 @@ The display sends `Authorization: Bearer <token>` with every request:
 }
 ```
 
-Recipes come in the same order as on the bean's page. `grind` is what to
+Beans come in the shelf order set in the app (Settings → Shelf order),
+recipes in the same order as on the bean's page. `grind` is what to
 dial the grinder to, with the [recalibration offset](#-recalibrate-after-a-clean)
 applied, and so are its limits; a changed setting is stored without the
 offset, exactly like a slider move in the app. Values the database doesn't
