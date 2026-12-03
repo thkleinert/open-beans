@@ -6,7 +6,12 @@ import { ScanError, scanBag, scanEnabled } from "../lib/scan.server";
 export async function action({ request }: Route.ActionArgs) {
   if (!scanEnabled()) return new Response("Not found", { status: 404 });
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-  const photo = (await request.formData()).get("photo");
+  let photo: FormDataEntryValue | null;
+  try {
+    photo = (await request.formData()).get("photo");
+  } catch {
+    photo = null; // not a form at all
+  }
   if (!(photo instanceof File)) return Response.json({ error: "No photo." }, { status: 400 });
   try {
     return Response.json(await scanBag(photo));

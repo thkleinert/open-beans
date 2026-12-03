@@ -42,6 +42,8 @@ type ScanState =
   | { step: "error"; message: string };
 
 const SCAN_TIMEOUT_MS = 180_000; // a little longer than the Worker's own limit
+// what /scan reads and the bean's photo can be; anything else isn't kept
+const SCAN_PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 
 /** The photo saved with the bean: the shop's, the scanned one, or a file picked below. */
 type PhotoChoiceKind = "shop" | "mine" | "file";
@@ -78,8 +80,10 @@ export default function AddBean() {
   const [brand, setBrand] = useState("");
   const [name, setName] = useState("");
   const [scan, setScan] = useState<ScanState>({ step: "idle" });
-  // the last scan that worked; a failed scan after it keeps it
+  // the scan of the photo shown, null until it worked
   const [result, setResult] = useState<ScanResult | null>(null);
+  // what the last scan filled in, so the next one can tell it from the user's typing
+  const filled = useRef({ brand: "", name: "" });
   const [scanPhoto, setScanPhoto] = useState<File | null>(null);
   const [scanPhotoUrl, setScanPhotoUrl] = useState("");
   const [photoChoice, setPhotoChoice] = useState<PhotoChoiceKind>("shop");
@@ -90,7 +94,10 @@ export default function AddBean() {
 
   // the preview of the scanned photo lives as long as the photo
   useEffect(() => {
-    if (!scanPhoto) return;
+    if (!scanPhoto) {
+      setScanPhotoUrl("");
+      return;
+    }
     const url = URL.createObjectURL(scanPhoto);
     setScanPhotoUrl(url);
     return () => URL.revokeObjectURL(url);
@@ -101,7 +108,18 @@ export default function AddBean() {
     e.target.value = ""; // the same photo can be scanned again
     if (!file) return;
     setScan({ step: "scanning" });
+    // a new bag: what the last scan found goes, what the user typed stays
+    setResult(null);
+    setBrand((current) => (current === filled.current.brand ? "" : current));
+    setName((current) => (current === filled.current.name ? "" : current));
+    filled.current = { brand: "", name: "" };
     const photo = await prepareImage(file);
+    if (!SCAN_PHOTO_TYPES.has(photo.type)) {
+      // e.g. HEIC from a desktop browser: it couldn't be read or saved with the bean
+      setScanPhoto(null);
+      setScan({ step: "error", message: "This photo's format can't be used, take it as a JPEG or PNG." });
+      return;
+    }
     setScanPhoto(photo);
     // the new photo is the one to keep unless a scan finds the shop's
     const choose = (choice: "shop" | "mine") => {
@@ -127,8 +145,10 @@ export default function AddBean() {
         setScan({ step: "error", message: data?.error ?? "The scan didn't work, try again." });
         return;
       }
-      if (data.brand) setBrand(data.brand);
-      if (data.name) setName(data.name);
+      // only into fields still empty, so typing during the scan stays
+      setBrand((current) => (current ? current : data.brand));
+      setName((current) => (current ? current : data.name));
+      filled.current = { brand: data.brand, name: data.name };
       choose(data.shopImageUrl ? "shop" : "mine");
       setResult(data);
       setScan({ step: "done" });
@@ -210,7 +230,7 @@ export default function AddBean() {
                   {scan.step === "idle" && "Take a photo of the label: brand, name and the shop's photo get filled in."}
                   {scan.step === "scanning" && "Reading the label and looking for the roaster's page, this usually takes under a minute."}
                   {scan.step === "error" && <span className="text-red-600 dark:text-red-400">{scan.message}</span>}
-                  {scan.step === "error" && scanPhoto && " Your photo is kept for the bean."}
+                  {scan.step === "error" && scanPhoto && photoChoice !== "file" && " Your photo is kept for the bean."}
                   {scan.step === "done" && result &&
                     (result.brand || result.name
                       ? "Check what was read and fix anything that's off."
