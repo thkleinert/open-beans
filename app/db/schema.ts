@@ -22,6 +22,8 @@ export const beans = sqliteTable("bean", {
   imageUrl: text("image_url", { length: 255 }),
   isArchived: integer("is_archived", { mode: "boolean" }).default(false),
   rating: integer("rating").default(0),
+  // Shelf order of the open beans (ascending, ties broken by id).
+  position: integer("position").notNull().default(0),
 });
 
 export const recipeTemplates = sqliteTable("recipe_template", {

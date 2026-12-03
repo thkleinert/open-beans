@@ -3,7 +3,7 @@ import { Link, redirect, useActionData, useLoaderData, useSubmit } from "react-r
 
 import type { Route } from "./+types/add";
 import { ThemeToggle } from "../components/ThemeToggle";
-import { getDb } from "../db";
+import { endOfShelf, getDb } from "../db";
 import { beans } from "../db/schema";
 import { prepareImage } from "../lib/image-client";
 import { uploadImage } from "../lib/images.server";
@@ -31,7 +31,7 @@ export async function action({ request }: Route.ActionArgs) {
     (await saveShopImage(form.get("shopImageUrl"))) ??
     (await uploadImage(form.get("scanPhoto")));
   const db = getDb();
-  await db.insert(beans).values({ brand, name, imageUrl });
+  await db.insert(beans).values({ brand, name, imageUrl, position: endOfShelf });
   return redirect("/");
 }
 

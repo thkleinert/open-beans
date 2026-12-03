@@ -5,7 +5,7 @@ import { Link, useFetcher } from "react-router";
 import type { Route } from "./+types/archive";
 import { BackIcon, SearchIcon, StarIcon } from "../components/icons";
 import { ThemeToggle } from "../components/ThemeToggle";
-import { getDb } from "../db";
+import { endOfShelf, getDb } from "../db";
 import { beans } from "../db/schema";
 
 export function meta(): Route.MetaDescriptors {
@@ -41,7 +41,11 @@ export async function action({ request }: Route.ActionArgs) {
   if (form.get("intent") === "unarchive") {
     const beanId = Number(form.get("bean_id"));
     if (Number.isInteger(beanId)) {
-      await getDb().update(beans).set({ isArchived: false }).where(eq(beans.id, beanId));
+      // a restored bag goes to the end of the shelf, like a new one
+      await getDb()
+        .update(beans)
+        .set({ isArchived: false, position: endOfShelf })
+        .where(eq(beans.id, beanId));
     }
   }
   return null;

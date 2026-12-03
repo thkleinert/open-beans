@@ -100,7 +100,7 @@ describe("toDisplayBean", () => {
     const bean = toDisplayBean(
       {
         id: 3, brand: "Roastery A", name: "Guji", imageUrl: "/images/abc_bag.jpg",
-        isArchived: false, rating: null,
+        isArchived: false, rating: null, position: 0,
         recipes: [recipe({ id: 2, position: 1 }), recipe({ id: 1, position: 0 })],
       },
       0,

@@ -20,9 +20,17 @@ import { useEffect, useState } from "react";
 import { Form, Link, useFetcher } from "react-router";
 
 import type { Route } from "./+types/settings";
-import { CheckIcon, GripIcon, PencilIcon, PlusIcon, XIcon } from "../components/icons";
-import { getAppSettings, getDb } from "../db";
-import { appSettings, recipes, recipeTemplates, tags } from "../db/schema";
+import {
+  CheckIcon,
+  GripIcon,
+  ImagePlaceholderIcon,
+  PencilIcon,
+  PlusIcon,
+  XIcon,
+} from "../components/icons";
+import { getAppSettings, getDb, shelfOrder } from "../db";
+import { appSettings, beans, recipes, recipeTemplates, tags } from "../db/schema";
+import { mergeShelfOrder, parseIdList } from "../lib/shelf";
 
 export function meta(): Route.MetaDescriptors {
   return [{ title: "Settings – Open Beans" }];
@@ -30,19 +38,25 @@ export function meta(): Route.MetaDescriptors {
 
 export async function loader() {
   const db = getDb();
-  const [settings, allTags, templates] = await Promise.all([
+  const [settings, allTags, templates, openBeans] = await Promise.all([
     getAppSettings(db),
     db.query.tags.findMany({ orderBy: asc(tags.name), with: { templates: true } }),
     db.query.recipeTemplates.findMany({
       orderBy: asc(recipeTemplates.position),
       with: { tag: true },
     }),
+    db
+      .select({ id: beans.id, brand: beans.brand, name: beans.name, imageUrl: beans.imageUrl })
+      .from(beans)
+      .where(eq(beans.isArchived, false))
+      .orderBy(...shelfOrder),
   ]);
   return {
     theme: settings.theme ?? "auto",
     grinderOffset: settings.grinderOffset ?? 0,
     tags: allTags.map((t) => ({ id: t.id, name: t.name, templateCount: t.templates.length })),
     templates: templates.map((t) => ({ id: t.id, name: t.name, tagName: t.tag?.name ?? null })),
+    beans: openBeans,
   };
 }
 
@@ -121,14 +135,29 @@ export async function action({ request }: Route.ActionArgs) {
   }
 
   if (intent === "reorder-templates") {
-    const ids: unknown = JSON.parse(String(form.get("ids") ?? "[]"));
-    if (Array.isArray(ids) && ids.every((id) => Number.isInteger(id))) {
+    const ids = parseIdList(form.get("ids"));
+    if (ids) {
       for (const [position, id] of ids.entries()) {
-        await db
-          .update(recipeTemplates)
-          .set({ position })
-          .where(eq(recipeTemplates.id, id as number));
+        await db.update(recipeTemplates).set({ position }).where(eq(recipeTemplates.id, id));
       }
+    }
+    return null;
+  }
+
+  if (intent === "reorder-beans") {
+    const requested = parseIdList(form.get("ids"));
+    if (requested) {
+      const open = await db
+        .select({ id: beans.id })
+        .from(beans)
+        .where(eq(beans.isArchived, false))
+        .orderBy(...shelfOrder);
+      const [first, ...rest] = mergeShelfOrder(
+        open.map((b) => b.id),
+        requested,
+      ).map((id, position) => db.update(beans).set({ position }).where(eq(beans.id, id)));
+      // one batch, so a reload mid-save never shows a half-applied order
+      if (first) await db.batch([first, ...rest]);
     }
     return null;
   }
@@ -330,31 +359,85 @@ function SortableTemplateRow({ template }: { template: TemplateItem }) {
   );
 }
 
+type ShelfBean = { id: number; brand: string; name: string; imageUrl: string | null };
+
+function SortableBeanRow({ bean }: { bean: ShelfBean }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: bean.id,
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        opacity: isDragging ? 0.6 : undefined,
+      }}
+      className="flex items-center gap-3 py-1.5 bg-transparent"
+    >
+      <button
+        type="button"
+        {...attributes}
+        {...listeners}
+        className="p-1.5 -ml-1.5 text-coffee/10 dark:text-stone-700 cursor-grab active:cursor-grabbing touch-manipulation"
+        aria-label={`Reorder ${bean.brand} ${bean.name}`}
+        style={{ touchAction: "none" }}
+      >
+        <GripIcon className="w-3 h-3" />
+      </button>
+      <div className="flex-none w-9 h-9 rounded-lg overflow-hidden bg-coffee/5 dark:bg-stone-700/60 flex items-center justify-center">
+        {bean.imageUrl ? (
+          <img src={bean.imageUrl} alt="" loading="lazy" className="w-full h-full object-cover" />
+        ) : (
+          <ImagePlaceholderIcon className="w-5 h-5 text-coffee/15 dark:text-stone-600" />
+        )}
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium text-coffee dark:text-stone-200 truncate">
+          {bean.brand}
+        </p>
+        <p className="text-xs text-coffee/50 dark:text-stone-400 truncate">{bean.name}</p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Local order for a drag-and-drop list: follows the loader's order, and on drop moves the
+ * item and posts the new order of ids under `intent`.
+ */
+function useSortableOrder<T extends { id: number }>(items: T[], intent: string) {
+  const fetcher = useFetcher();
+  const [order, setOrder] = useState(items);
+  useEffect(() => setOrder(items), [items]);
+
+  const onDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const oldIndex = order.findIndex((item) => item.id === active.id);
+    const newIndex = order.findIndex((item) => item.id === over.id);
+    if (oldIndex < 0 || newIndex < 0) return;
+    const next = arrayMove(order, oldIndex, newIndex);
+    setOrder(next);
+    fetcher.submit({ intent, ids: JSON.stringify(next.map((item) => item.id)) }, { method: "post" });
+  };
+
+  return [order, onDragEnd] as const;
+}
+
 export default function Settings({ loaderData }: Route.ComponentProps) {
-  const reorderFetcher = useFetcher();
-  const [templateOrder, setTemplateOrder] = useState(loaderData.templates);
-  useEffect(() => setTemplateOrder(loaderData.templates), [loaderData.templates]);
+  const [templateOrder, onTemplateDragEnd] = useSortableOrder(
+    loaderData.templates,
+    "reorder-templates",
+  );
+  const [beanOrder, onBeanDragEnd] = useSortableOrder(loaderData.beans, "reorder-beans");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 8 } }),
     useSensor(KeyboardSensor),
   );
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    setTemplateOrder((items) => {
-      const oldIndex = items.findIndex((t) => t.id === active.id);
-      const newIndex = items.findIndex((t) => t.id === over.id);
-      const next = arrayMove(items, oldIndex, newIndex);
-      reorderFetcher.submit(
-        { intent: "reorder-templates", ids: JSON.stringify(next.map((t) => t.id)) },
-        { method: "post" },
-      );
-      return next;
-    });
-  };
 
   return (
     <>
@@ -393,6 +476,30 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
           ))}
         </Form>
       </section>
+
+      {beanOrder.length > 1 && (
+        <section className="mb-12 opacity-0 animate-fade-in-up" style={{ animationDelay: "60ms" }}>
+          <h2 className="text-xs font-display font-semibold text-coffee/40 dark:text-stone-500 uppercase tracking-widest mb-1">
+            Shelf order
+          </h2>
+          <p className="text-xs text-coffee/40 dark:text-stone-500 mb-3">
+            Drag your open bags into the order you want to swipe through them. New and restored
+            bags join at the end.
+          </p>
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onBeanDragEnd}>
+            <SortableContext
+              items={beanOrder.map((b) => b.id)}
+              strategy={verticalListSortingStrategy}
+            >
+              <div className="flex flex-col">
+                {beanOrder.map((bean) => (
+                  <SortableBeanRow key={bean.id} bean={bean} />
+                ))}
+              </div>
+            </SortableContext>
+          </DndContext>
+        </section>
+      )}
 
       <GrinderOffsetSection grinderOffset={loaderData.grinderOffset} />
 
@@ -437,7 +544,7 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
           Define slider ranges and defaults for a specific brew, e.g. single or double espresso. A
           style can have multiple recipes, but each recipe can only be added once per bean.
         </p>
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onTemplateDragEnd}>
           <SortableContext
             items={templateOrder.map((t) => t.id)}
             strategy={verticalListSortingStrategy}

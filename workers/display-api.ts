@@ -12,7 +12,7 @@
 
 import { and, eq } from "drizzle-orm";
 
-import { getAppSettings, getDb } from "../app/db";
+import { getAppSettings, getDb, shelfOrder } from "../app/db";
 import { beans, recipes } from "../app/db/schema";
 import { parseRecipeUpdate, toDisplayBean, toDisplayRecipe } from "../app/lib/display";
 import { imageResponse } from "../app/lib/image-types";
@@ -96,6 +96,7 @@ async function listBeans(request: Request): Promise<Response> {
   const [openBeans, settings] = await Promise.all([
     db.query.beans.findMany({
       where: eq(beans.isArchived, false),
+      orderBy: shelfOrder,
       with: { recipes: { with: { template: { with: { tag: true } } } } },
     }),
     getAppSettings(db),

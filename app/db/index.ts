@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { asc, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 
 import * as schema from "./schema";
@@ -68,3 +69,9 @@ export async function getAppSettings(db: Db) {
   const rows = await db.select().from(schema.appSettings).limit(1);
   return rows[0] ?? { id: 0, theme: "auto", grinderOffset: 0 };
 }
+
+/** Shelf order of the open beans: by position, ties (e.g. imported rows) by id. */
+export const shelfOrder = [asc(schema.beans.position), asc(schema.beans.id)];
+
+/** Position at the end of the shelf, computed in the same statement that uses it. */
+export const endOfShelf = sql<number>`(select coalesce(max("position"), -1) + 1 from "bean")`;

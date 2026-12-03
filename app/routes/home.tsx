@@ -13,7 +13,7 @@ import {
 import { StarRating } from "../components/StarRating";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { CarouselDots, useCarouselDots } from "../components/useCarouselDots";
-import { getDb } from "../db";
+import { getDb, shelfOrder } from "../db";
 import { beans, recipes } from "../db/schema";
 
 export function meta(): Route.MetaDescriptors {
@@ -24,6 +24,7 @@ export async function loader() {
   const db = getDb();
   const openBeans = await db.query.beans.findMany({
     where: eq(beans.isArchived, false),
+    orderBy: shelfOrder,
     with: { recipes: { with: { template: { with: { tag: true } } } } },
   });
   return {
