@@ -11,12 +11,13 @@ import {
 import {
   arrayMove,
   SortableContext,
+  sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { and, asc, eq, ne } from "drizzle-orm";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Form, Link, useFetcher } from "react-router";
 
 import type { Route } from "./+types/settings";
@@ -28,9 +29,9 @@ import {
   PlusIcon,
   XIcon,
 } from "../components/icons";
-import { getAppSettings, getDb, shelfOrder } from "../db";
+import { getAppSettings, getDb, shelfOrder, templateOrder } from "../db";
 import { appSettings, beans, recipes, recipeTemplates, tags } from "../db/schema";
-import { mergeShelfOrder, parseIdList } from "../lib/shelf";
+import { mergeOrder, parseIdList } from "../lib/shelf";
 
 export function meta(): Route.MetaDescriptors {
   return [{ title: "Settings – Open Beans" }];
@@ -42,7 +43,7 @@ export async function loader() {
     getAppSettings(db),
     db.query.tags.findMany({ orderBy: asc(tags.name), with: { templates: true } }),
     db.query.recipeTemplates.findMany({
-      orderBy: asc(recipeTemplates.position),
+      orderBy: templateOrder,
       with: { tag: true },
     }),
     db
@@ -134,12 +135,22 @@ export async function action({ request }: Route.ActionArgs) {
     return null;
   }
 
+  // Both reorders merge the posted ids with the current list (see mergeOrder) and write
+  // every position in one batch, so a reload mid-save never shows a half-applied order.
   if (intent === "reorder-templates") {
-    const ids = parseIdList(form.get("ids"));
-    if (ids) {
-      for (const [position, id] of ids.entries()) {
-        await db.update(recipeTemplates).set({ position }).where(eq(recipeTemplates.id, id));
-      }
+    const requested = parseIdList(form.get("ids"));
+    if (requested) {
+      const current = await db
+        .select({ id: recipeTemplates.id })
+        .from(recipeTemplates)
+        .orderBy(...templateOrder);
+      const [first, ...rest] = mergeOrder(
+        current.map((t) => t.id),
+        requested,
+      ).map((id, position) =>
+        db.update(recipeTemplates).set({ position }).where(eq(recipeTemplates.id, id)),
+      );
+      if (first) await db.batch([first, ...rest]);
     }
     return null;
   }
@@ -152,11 +163,10 @@ export async function action({ request }: Route.ActionArgs) {
         .from(beans)
         .where(eq(beans.isArchived, false))
         .orderBy(...shelfOrder);
-      const [first, ...rest] = mergeShelfOrder(
+      const [first, ...rest] = mergeOrder(
         open.map((b) => b.id),
         requested,
       ).map((id, position) => db.update(beans).set({ position }).where(eq(beans.id, id)));
-      // one batch, so a reload mid-save never shows a half-applied order
       if (first) await db.batch([first, ...rest]);
     }
     return null;
@@ -404,13 +414,31 @@ function SortableBeanRow({ bean }: { bean: ShelfBean }) {
 }
 
 /**
- * Local order for a drag-and-drop list: follows the loader's order, and on drop moves the
- * item and posts the new order of ids under `intent`.
+ * Local order for a drag-and-drop list: on drop, moves the item and posts the new order of
+ * ids under `intent`. Saves go out one at a time: a drop while one is in flight is queued
+ * (only the latest order is kept) and sent when it finishes, so the server can't apply two
+ * reorders out of order. The loader's order is adopted only once nothing is pending, so a
+ * revalidation from an earlier save never flashes an older order.
  */
 function useSortableOrder<T extends { id: number }>(items: T[], intent: string) {
   const fetcher = useFetcher();
   const [order, setOrder] = useState(items);
-  useEffect(() => setOrder(items), [items]);
+  const queued = useRef<number[] | null>(null);
+  const busy = fetcher.state !== "idle";
+
+  const save = (ids: number[]) =>
+    fetcher.submit({ intent, ids: JSON.stringify(ids) }, { method: "post" });
+
+  useEffect(() => {
+    if (!busy && !queued.current) setOrder(items);
+  }, [items, busy]);
+
+  useEffect(() => {
+    if (busy || !queued.current) return;
+    const ids = queued.current;
+    queued.current = null;
+    save(ids);
+  }, [busy]); // runs when a save ends; `save` is deliberately not a dependency
 
   const onDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
@@ -420,14 +448,16 @@ function useSortableOrder<T extends { id: number }>(items: T[], intent: string) 
     if (oldIndex < 0 || newIndex < 0) return;
     const next = arrayMove(order, oldIndex, newIndex);
     setOrder(next);
-    fetcher.submit({ intent, ids: JSON.stringify(next.map((item) => item.id)) }, { method: "post" });
+    const ids = next.map((item) => item.id);
+    if (busy) queued.current = ids;
+    else save(ids);
   };
 
   return [order, onDragEnd] as const;
 }
 
 export default function Settings({ loaderData }: Route.ComponentProps) {
-  const [templateOrder, onTemplateDragEnd] = useSortableOrder(
+  const [templateList, onTemplateDragEnd] = useSortableOrder(
     loaderData.templates,
     "reorder-templates",
   );
@@ -436,7 +466,7 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 8 } }),
-    useSensor(KeyboardSensor),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
   return (
@@ -486,7 +516,12 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
             Drag your open bags into the order you want to swipe through them. New and restored
             bags join at the end.
           </p>
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onBeanDragEnd}>
+          <DndContext
+            id="shelf-order"
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragEnd={onBeanDragEnd}
+          >
             <SortableContext
               items={beanOrder.map((b) => b.id)}
               strategy={verticalListSortingStrategy}
@@ -544,13 +579,18 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
           Define slider ranges and defaults for a specific brew, e.g. single or double espresso. A
           style can have multiple recipes, but each recipe can only be added once per bean.
         </p>
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onTemplateDragEnd}>
+        <DndContext
+          id="template-order"
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragEnd={onTemplateDragEnd}
+        >
           <SortableContext
-            items={templateOrder.map((t) => t.id)}
+            items={templateList.map((t) => t.id)}
             strategy={verticalListSortingStrategy}
           >
             <div className="flex flex-col">
-              {templateOrder.map((template) => (
+              {templateList.map((template) => (
                 <SortableTemplateRow key={template.id} template={template} />
               ))}
             </div>

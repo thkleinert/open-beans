@@ -73,5 +73,12 @@ export async function getAppSettings(db: Db) {
 /** Shelf order of the open beans: by position, ties (e.g. imported rows) by id. */
 export const shelfOrder = [asc(schema.beans.position), asc(schema.beans.id)];
 
-/** Position at the end of the shelf, computed in the same statement that uses it. */
-export const endOfShelf = sql<number>`(select coalesce(max("position"), -1) + 1 from "bean")`;
+/** Template order: by position, ties (e.g. a template added in another tab) by id. */
+export const templateOrder = [asc(schema.recipeTemplates.position), asc(schema.recipeTemplates.id)];
+
+/**
+ * Position at the end of the shelf (after the open beans), computed in the same statement
+ * that uses it. Archived beans don't count: their positions only matter again on restore,
+ * which moves them to the end anyway.
+ */
+export const endOfShelf = sql<number>`(select coalesce(max("position"), -1) + 1 from "bean" where "is_archived" = 0)`;

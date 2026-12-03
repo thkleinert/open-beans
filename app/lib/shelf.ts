@@ -14,15 +14,14 @@ export function parseIdList(raw: unknown): number[] | null {
 }
 
 /**
- * The shelf order to store, given the open beans in their current order and the order the
- * client asked for. Ids that aren't open (archived or deleted since the page loaded) are
- * dropped, and open beans the client didn't know about (added in another tab) keep their
- * place relative to each other after the requested ones, so every open bean gets a distinct
- * position.
+ * The order to store, given the items in their current order and the order the client asked
+ * for. Ids no longer in the list (archived or deleted since the page loaded) are dropped, and
+ * items the client didn't know about (added in another tab) keep their place relative to each
+ * other after the requested ones, so every item gets a distinct position.
  */
-export function mergeShelfOrder(currentIds: number[], requested: number[]): number[] {
-  const open = new Set(currentIds);
-  const ordered = requested.filter((id) => open.has(id));
+export function mergeOrder(currentIds: number[], requested: number[]): number[] {
+  const known = new Set(currentIds);
+  const ordered = requested.filter((id) => known.has(id));
   const placed = new Set(ordered);
   return [...ordered, ...currentIds.filter((id) => !placed.has(id))];
 }

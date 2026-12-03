@@ -1,4 +1,4 @@
-import { asc, eq, max } from "drizzle-orm";
+import { eq, max } from "drizzle-orm";
 import { useRef, useState } from "react";
 import { data, Link, useFetcher } from "react-router";
 
@@ -7,7 +7,7 @@ import { BackIcon, CheckIcon, PencilIcon, PlusIcon, XIcon } from "../components/
 import { RecipeCard } from "../components/RecipeCard";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { CarouselDots, useCarouselDots } from "../components/useCarouselDots";
-import { getAppSettings, getDb } from "../db";
+import { getAppSettings, getDb, templateOrder } from "../db";
 import { beans, recipes, recipeTemplates } from "../db/schema";
 
 export function meta({ loaderData }: Route.MetaArgs): Route.MetaDescriptors {
@@ -37,7 +37,7 @@ export async function loader({ params }: Route.LoaderArgs) {
     bean.recipes.map((r) => r.templateId).filter((id): id is number => id != null),
   );
   const allTemplates = await db.query.recipeTemplates.findMany({
-    orderBy: asc(recipeTemplates.position),
+    orderBy: templateOrder,
     with: { tag: true },
   });
 
