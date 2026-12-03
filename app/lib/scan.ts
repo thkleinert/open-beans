@@ -72,7 +72,11 @@ function clean(value: unknown): string {
     .slice(0, MAX_FIELD_LENGTH);
 }
 
-/** An https address on a public host name, normalised, or "" for anything else. */
+/**
+ * An https address on a host name that looks public, normalised, or "" for anything
+ * else. Only a first filter: a public name can still point at a private address, which
+ * Workers' fetch refuses to connect to anyway.
+ */
 export function publicHttpsUrl(value: unknown, base?: string): string {
   if (typeof value !== "string" || !value.trim()) return "";
   let url: URL;
@@ -82,7 +86,7 @@ export function publicHttpsUrl(value: unknown, base?: string): string {
     return "";
   }
   if (url.protocol !== "https:" || url.username || url.password) return "";
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, ""); // "localhost." is localhost
   // host names only: no IP addresses, no single-label or local names
   if (!host.includes(".") || host.endsWith(".local") || host.endsWith(".internal")) return "";
   if (/^[\d.]+$/.test(host) || host.startsWith("[")) return "";
@@ -165,7 +169,7 @@ function attribute(tag: string, name: string): string | null {
 /**
  * The product photo a shop page announces for link previews: og:image (its secure_url
  * first), then twitter:image, then link rel="image_src". Relative addresses resolve
- * against the page. "" when there is none.
+ * against the page, http ones are asked for over https. "" when there is none.
  */
 export function findProductImage(html: string, pageUrl: string): string {
   const found = new Map<string, string>();
@@ -180,7 +184,8 @@ export function findProductImage(html: string, pageUrl: string): string {
     if (href && !found.has("image_src")) found.set("image_src", href);
   }
   for (const key of ["og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src", "image_src"]) {
-    const url = publicHttpsUrl(found.get(key), pageUrl);
+    // many shops still announce http:// photos that their CDN serves over https as well
+    const url = publicHttpsUrl(found.get(key)?.replace(/^\s*http:\/\//i, "https://"), pageUrl);
     if (url) return url;
   }
   return "";

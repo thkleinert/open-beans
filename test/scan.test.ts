@@ -59,8 +59,8 @@ describe("findProductImage", () => {
     assert.equal(findProductImage(`<link rel="image_src" href="https://shop.example/e.webp">`, page), "https://shop.example/e.webp");
   });
 
-  it("skips an http image and finds none in a page without one", () => {
-    assert.equal(findProductImage(`<meta property="og:image" content="http://shop.example/f.jpg">`, page), "");
+  it("asks for an http image over https and finds none in a page without one", () => {
+    assert.equal(findProductImage(`<meta property="og:image" content="http://shop.example/f.jpg">`, page), "https://shop.example/f.jpg");
     assert.equal(findProductImage("<html><body>Coffee</body></html>", page), "");
   });
 });
@@ -103,5 +103,10 @@ describe("fallback turns", () => {
 describe("publicHttpsUrl", () => {
   it("normalises a good address", () => {
     assert.equal(publicHttpsUrl(" https://Shop.Example/a b "), "https://shop.example/a%20b");
+  });
+
+  it("treats a trailing dot like the name without it", () => {
+    assert.equal(publicHttpsUrl("https://localhost./x"), "");
+    assert.equal(publicHttpsUrl("https://db.internal./x"), "");
   });
 });
