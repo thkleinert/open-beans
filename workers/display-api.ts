@@ -21,7 +21,7 @@ import {
   toDisplayBean,
   toDisplayRecipe,
 } from "../app/lib/display";
-import { imageResponse } from "../app/lib/image-types";
+import { imageResponse, resolveContentType } from "../app/lib/image-types";
 
 const PREFIX = "/api/display";
 const MAX_BODY_BYTES = 1024;
@@ -180,6 +180,11 @@ async function thumbnail(env: Env, request: Request, key: string, size: number):
 
   const object = await env.IMAGES.get(key);
   if (!object) return error(404, "No such image.");
+  // the same types the original photo is served as, nothing else goes to the transformer
+  if (!resolveContentType(object.httpMetadata?.contentType ?? null, key)) {
+    await object.body.cancel();
+    return new Response("Unsupported media type", { status: 415 });
+  }
   let png: Response;
   try {
     const result = await env.IMAGE_TRANSFORM.input(object.body)
@@ -193,7 +198,8 @@ async function thumbnail(env: Env, request: Request, key: string, size: number):
   const response = new Response(png.body, {
     headers: {
       "content-type": "image/png",
-      "cache-control": "public, max-age=31536000, immutable",
+      // private: the request carries the token, so no shared cache on the way should keep it
+      "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox",
     },
