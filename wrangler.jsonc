@@ -31,6 +31,11 @@
 			"bucket_name": "open-beans-images"
 		}
 	],
+	// Scales bag photos into small thumbnails for the espresso machine display
+	// (GET /api/display/images/<key>?size=240). Free up to 5,000 photos a month.
+	"images": {
+		"binding": "IMAGE_TRANSFORM"
+	},
 	// Second, fully separate instance (own Worker, D1, R2, passphrase).
 	// Bindings don't inherit into environments, so they are repeated here.
 	// Build with CLOUDFLARE_ENV=second (see README, "Host a Second Instance").
@@ -53,7 +58,10 @@
 					"binding": "IMAGES",
 					"bucket_name": "open-beans-2-images"
 				}
-			]
+			],
+			"images": {
+				"binding": "IMAGE_TRANSFORM"
+			}
 		}
 	}
 }

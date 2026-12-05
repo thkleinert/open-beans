@@ -120,6 +120,22 @@ export function displayImagePath(imageUrl: string | null): string | null {
   return `/api/display/images/${imageUrl.slice("/images/".length)}`;
 }
 
+/**
+ * Square thumbnail edges the display may ask for with `?size=`. A fixed set keeps the
+ * number of distinct transformations (which Cloudflare counts per month) small.
+ */
+export const THUMBNAIL_SIZES = [120, 240] as const;
+
+export type ThumbnailSize = { ok: true; size: number | null } | { ok: false };
+
+/** The `size` query parameter: null for the original photo, or one of THUMBNAIL_SIZES. */
+export function parseThumbnailSize(param: string | null): ThumbnailSize {
+  if (param === null) return { ok: true, size: null };
+  const size = Number(param);
+  if (!(THUMBNAIL_SIZES as readonly number[]).includes(size) || String(size) !== param) return { ok: false };
+  return { ok: true, size };
+}
+
 export function toDisplayBean(bean: BeanWithRecipes, grinderOffset: number): DisplayBean {
   return {
     id: bean.id,
