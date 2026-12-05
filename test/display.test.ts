@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 
 import {
   displayImagePath,
+  parseThumbnailSize,
   parseRecipeUpdate,
   sortRecipes,
   toDisplayBean,
@@ -175,6 +176,23 @@ describe("parseRecipeUpdate", () => {
   it("rejects anything that isn't a known numeric field", () => {
     for (const body of [null, [], "x", {}, { grind: "13" }, { grind: NaN }, { name: "x" }]) {
       assert.equal(parseRecipeUpdate(body, template, 0).ok, false, JSON.stringify(body));
+    }
+  });
+});
+
+describe("parseThumbnailSize", () => {
+  it("is the original photo without a size", () => {
+    assert.deepEqual(parseThumbnailSize(null), { ok: true, size: null });
+  });
+
+  it("takes the offered sizes", () => {
+    assert.deepEqual(parseThumbnailSize("240"), { ok: true, size: 240 });
+    assert.deepEqual(parseThumbnailSize("120"), { ok: true, size: 120 });
+  });
+
+  it("refuses anything else, so the transformations stay few", () => {
+    for (const param of ["", "100", "240.0", "0240", " 240", "1e3", "abc", "-240"]) {
+      assert.deepEqual(parseThumbnailSize(param), { ok: false }, param);
     }
   });
 });

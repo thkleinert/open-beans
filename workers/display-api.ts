@@ -7,14 +7,20 @@
 // values of an open bean.
 //
 //   GET   /api/display               open beans with their recipes, supports If-None-Match
-//   GET   /api/display/images/<key>  a bag photo
+//   GET   /api/display/images/<key>  a bag photo; ?size=120|240 for a square PNG thumbnail
 //   PATCH /api/display/recipes/<id>  {"dose"?, "yield"?, "grind"?, "time"?}
 
 import { and, eq } from "drizzle-orm";
 
 import { getAppSettings, getDb, shelfOrder } from "../app/db";
 import { beans, recipes } from "../app/db/schema";
-import { parseRecipeUpdate, toDisplayBean, toDisplayRecipe } from "../app/lib/display";
+import {
+  THUMBNAIL_SIZES,
+  parseRecipeUpdate,
+  parseThumbnailSize,
+  toDisplayBean,
+  toDisplayRecipe,
+} from "../app/lib/display";
 import { imageResponse } from "../app/lib/image-types";
 
 const PREFIX = "/api/display";
@@ -76,9 +82,13 @@ export async function handleDisplayApi(request: Request, env: Env): Promise<Resp
     } catch {
       return error(404, "No such image.");
     }
-    const object = await env.IMAGES.get(key);
+    const size = parseThumbnailSize(new URL(request.url).searchParams.get("size"));
+    if (!size.ok) return error(400, `size must be one of ${THUMBNAIL_SIZES.join(", ")}.`);
     // only photos of open beans, the token doesn't reach the archive
-    if (!object || !(await isOpenBeanImage(key))) return error(404, "No such image.");
+    if (!(await isOpenBeanImage(key))) return error(404, "No such image.");
+    if (size.size !== null) return thumbnail(env, request, key, size.size);
+    const object = await env.IMAGES.get(key);
+    if (!object) return error(404, "No such image.");
     return imageResponse(object, key);
   }
 
@@ -152,6 +162,44 @@ async function readLimited(request: Request, limit: number): Promise<string | nu
     offset += chunk.byteLength;
   }
   return new TextDecoder().decode(bytes);
+}
+
+/**
+ * A bag photo as a small square PNG for the display, which can't decode WebP or AVIF
+ * and has no room for a 2700 px JPEG. Scaled by the Images binding (EXIF orientation
+ * applied, cropped to fill the square) and kept in the Workers cache, so each photo is
+ * transformed once. The cache sits behind the token and open-bean checks above.
+ */
+async function thumbnail(env: Env, request: Request, key: string, size: number): Promise<Response> {
+  const cacheKey = new Request(
+    new URL(`${PREFIX}/images/${encodeURIComponent(key)}?size=${size}`, request.url),
+  );
+  const cache = await caches.open("display-thumbnails");
+  const cached = await cache.match(cacheKey);
+  if (cached) return cached;
+
+  const object = await env.IMAGES.get(key);
+  if (!object) return error(404, "No such image.");
+  let png: Response;
+  try {
+    const result = await env.IMAGE_TRANSFORM.input(object.body)
+      .transform({ width: size, height: size, fit: "cover" })
+      .output({ format: "image/png" });
+    png = result.response();
+  } catch (e) {
+    console.error("thumbnail failed", key, e);
+    return error(502, "The photo couldn't be scaled.");
+  }
+  const response = new Response(png.body, {
+    headers: {
+      "content-type": "image/png",
+      "cache-control": "public, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+    },
+  });
+  await cache.put(cacheKey, response.clone());
+  return response;
 }
 
 async function isOpenBeanImage(key: string): Promise<boolean> {

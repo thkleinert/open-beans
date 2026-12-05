@@ -342,7 +342,7 @@ The display sends `Authorization: Bearer <token>` with every request:
 | Request | Answer |
 |---|---|
 | `GET /api/display` | The open bags with their recipes, as below. Send the last `ETag` in `If-None-Match` to get a bodiless `304` while nothing has changed. |
-| `GET /api/display/images/<key>` | The bag photo a bean's `image` names, only for open bags. Usually a JPEG of at most 1280 px, but small uploads, GIFs and imported photos keep their original format and size, so check `Content-Type`. |
+| `GET /api/display/images/<key>` | The bag photo a bean's `image` names, only for open bags. Usually a JPEG of at most 1280 px, but small uploads, GIFs and imported photos keep their original format and size, so check `Content-Type`. Add `?size=120` or `?size=240` for a square PNG thumbnail of that many pixels, cropped to fill it, which any display can decode. |
 | `PATCH /api/display/recipes/<id>` | Body with one or more of `dose`, `yield`, `grind`, `time`, e.g. `{"grind": 13}`. Values snap to the nearest slider step. Answers the updated recipe; `400` with an `error` message for a value outside the recipe's limits. |
 
 ```json
