@@ -3,17 +3,28 @@
 // The display can't do the passphrase login, so these routes skip the cookie gate and
 // take a bearer token instead (the DISPLAY_TOKEN secret). Without that secret the API
 // doesn't exist: unlike the login gate it fails closed. The token reaches no more than
-// the display needs: the open beans with their recipes and photos, and the four recipe
-// values of an open bean.
+// the display needs: the open beans with their recipes and photos, the four recipe
+// values of an open bean, and adding a bag it scanned.
 //
 //   GET   /api/display               open beans with their recipes, supports If-None-Match
 //   GET   /api/display/images/<key>  a bag photo; ?size=120|240 for a square PNG thumbnail
 //   PATCH /api/display/recipes/<id>  {"dose"?, "yield"?, "grind"?, "time"?}
+//   POST  /api/display/scan          a bag photo as the body: the scan's brand, name, shop photo
+//   POST  /api/display/beans         a form with brand, name, the signed shop photo, the photo
 
 import { and, eq } from "drizzle-orm";
 
-import { getAppSettings, getDb, shelfOrder } from "../app/db";
+import { endOfShelf, getAppSettings, getDb, shelfOrder } from "../app/db";
 import { beans, recipes } from "../app/db/schema";
+import {
+  MAX_ADD_BYTES,
+  MAX_SCAN_BYTES,
+  mediaType,
+  parseNewBean,
+  readBody,
+  shopImageSigned,
+  signShopImage,
+} from "../app/lib/display-add";
 import {
   THUMBNAIL_SIZES,
   parseRecipeUpdate,
@@ -22,6 +33,8 @@ import {
   toDisplayRecipe,
 } from "../app/lib/display";
 import { imageResponse, resolveContentType } from "../app/lib/image-types";
+import { uploadImage } from "../app/lib/images.server";
+import { ScanError, saveShopImage, scanBag, scanEnabled } from "../app/lib/scan.server";
 
 const PREFIX = "/api/display";
 const MAX_BODY_BYTES = 1024;
@@ -98,6 +111,16 @@ export async function handleDisplayApi(request: Request, env: Env): Promise<Resp
     return updateRecipe(request, Number(recipe[1]));
   }
 
+  if (path === "/scan") {
+    if (method !== "POST") return error(405, "Use POST.", { allow: "POST" });
+    return scan(request, token);
+  }
+
+  if (path === "/beans") {
+    if (method !== "POST") return error(405, "Use POST.", { allow: "POST" });
+    return addBean(request, token);
+  }
+
   return error(404, "No such route.");
 }
 
@@ -138,30 +161,10 @@ function etagMatches(header: string | null, etag: string): boolean {
     .some((tag) => tag === etag || tag === "*");
 }
 
-/** The body as text, or null once it grows past the limit, with or without Content-Length. */
+/** The body as text, or null once it grows past the limit. */
 async function readLimited(request: Request, limit: number): Promise<string | null> {
-  if (Number(request.headers.get("content-length") ?? "0") > limit) return null;
-  if (!request.body) return "";
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
+  const bytes = await readBody(request, limit);
+  return bytes && new TextDecoder().decode(bytes);
 }
 
 /**
@@ -244,4 +247,57 @@ async function updateRecipe(request: Request, recipeId: number): Promise<Respons
 
   await db.update(recipes).set(parsed.update).where(eq(recipes.id, recipeId));
   return json(toDisplayRecipe({ ...recipe, ...parsed.update }, offset));
+}
+
+/**
+ * Scans a bag photo sent as the raw body (image/jpeg, or another type the scan reads).
+ * Answers the scan's result, with the shop photo signed for adding the bag; like /scan
+ * a 404 while scanning is off and a 422 with a message when the photo can't be read.
+ */
+async function scan(request: Request, token: string): Promise<Response> {
+  if (!scanEnabled()) return error(404, "Scanning isn't set up.");
+  const bytes = await readBody(request, MAX_SCAN_BYTES);
+  if (bytes === null) return error(413, "The photo is too large.");
+  const type = mediaType(request.headers.get("content-type"));
+  try {
+    const result = await scanBag(new File([bytes], "scan.jpg", { type }));
+    const shopImageSignature = result.shopImageUrl ? await signShopImage(result.shopImageUrl, token) : "";
+    return json({ ...result, shopImageSignature });
+  } catch (e) {
+    if (e instanceof ScanError) return error(422, e.message);
+    throw e;
+  }
+}
+
+/**
+ * Adds a scanned bag as an open bean at the end of the shelf, as the Add page does: the
+ * shop's photo when the scan found one (only with the signature /scan gave it), else
+ * the scanned photo. Answers 201 with the new bean, without recipes yet.
+ */
+async function addBean(request: Request, token: string): Promise<Response> {
+  const type = request.headers.get("content-type") ?? "";
+  if (mediaType(type) !== "multipart/form-data") return error(415, "Send a multipart/form-data body.");
+  const bytes = await readBody(request, MAX_ADD_BYTES);
+  if (bytes === null) return error(413, "Body too large.");
+  let form: FormData;
+  try {
+    form = await new Response(bytes, { headers: { "content-type": type } }).formData();
+  } catch {
+    return error(400, "Body is not a valid form.");
+  }
+  const parsed = parseNewBean(form);
+  if (!parsed.ok) return error(400, parsed.error);
+  const bean = parsed.bean;
+  if (bean.shopImageUrl && !(await shopImageSigned(bean.shopImageUrl, bean.shopImageSignature, token))) {
+    return error(400, "The shop photo isn't one a scan found.");
+  }
+
+  const imageUrl =
+    (bean.shopImageUrl ? await saveShopImage(bean.shopImageUrl) : null) ?? (await uploadImage(bean.photo));
+  const db = getDb();
+  const [added] = await db
+    .insert(beans)
+    .values({ brand: bean.brand, name: bean.name, imageUrl, position: endOfShelf })
+    .returning();
+  return json(toDisplayBean({ ...added, recipes: [] }, 0), { status: 201 });
 }
