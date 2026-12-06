@@ -328,7 +328,8 @@ npm run db:migrate:remote:all       # apply pending migrations to both DBs
 
 A display on the espresso machine (such as the
 [MaraX Timer](https://github.com/thkleinert/maraXcode)) can show the open
-bags with their recipes and adjust a recipe after a shot. It can't use the
+bags with their recipes, adjust a recipe after a shot, and add a bag it
+scanned with its camera. It can't use the
 passphrase login, so it gets its own token: add a **Secret** named
 `DISPLAY_TOKEN` (e.g. from `openssl rand -hex 32`) the same way as the
 passphrase, and put the same value into the display's configuration.
@@ -344,6 +345,8 @@ The display sends `Authorization: Bearer <token>` with every request:
 | `GET /api/display` | The open bags with their recipes, as below. Send the last `ETag` in `If-None-Match` to get a bodiless `304` while nothing has changed. |
 | `GET /api/display/images/<key>` | The bag photo a bean's `image` names, only for open bags. Usually a JPEG of at most 1280 px, but small uploads, GIFs and imported photos keep their original format and size, so check `Content-Type`. Add `?size=120` or `?size=240` for a square PNG thumbnail of that many pixels, cropped to fill it, which any display can decode. |
 | `PATCH /api/display/recipes/<id>` | Body with one or more of `dose`, `yield`, `grind`, `time`, e.g. `{"grind": 13}`. Values snap to the nearest slider step. Answers the updated recipe; `400` with an `error` message for a value outside the recipe's limits. |
+| `POST /api/display/scan` | A bag photo as the raw body (`Content-Type: image/jpeg`, at most 3.75 MB) is [scanned](#10-optional-scan-bags-with-claude) like on the Add page; this can take up to 2.5 minutes. Answers `{"brand", "name", "productUrl", "shopImageUrl", "shopImageSignature"}`, empty strings for what wasn't found; `404` while scanning is off, `422` with an `error` message when the photo can't be read, `413` for a larger photo. |
+| `POST /api/display/beans` | Adds an open bag at the end of the shelf, like the Add page. A `multipart/form-data` body with `brand` and `name` (required, at most 100 characters each), the scan's `shopImageUrl` with its `shopImageSignature`, and the scanned photo as the file `photo`. The bag gets the shop's photo, or the scanned photo when there's none or it can't be fetched. Answers `201` with the new bag in the list's shape (no recipes yet); `400` with an `error` message for missing fields or a shop photo without a valid signature. |
 
 ```json
 {
@@ -373,6 +376,12 @@ hold, or holds as text that isn't a number, show the template's defaults.
 The app saves only the sliders you move, so a bean page left open on a
 phone doesn't undo a change made on the display.
 
+A display with a camera scans a bag in two steps: it sends the photo to
+`/scan`, shows what was read, and on a tap sends brand, name and the photo
+again to `/beans`. `shopImageSignature` is an HMAC of the shop photo's
+address keyed by the display token: `/beans` fetches a shop photo only with
+it, so the token can't make the Worker fetch an address of its own choosing.
+
 ### 10. Optional: Scan Bags with Claude
 
 The **Scan the bag** button on the Add page sends the photo to Claude
@@ -388,7 +397,8 @@ is copied into your R2 bucket then, so the bean doesn't depend on the shop.
 2. Add it as a **Secret** named `ANTHROPIC_API_KEY`, the same way as the
    passphrase.
 
-Without the secret the button doesn't show and `/scan` answers 404. It also
+Without the secret the button doesn't show and `/scan` answers 404, as does
+the display's `/api/display/scan`. It also
 stays off while the login gate is open (no `AUTH_PASSPHRASE`), so nobody else
 can run up your API bill. A scan
 uses Claude Opus 5.5 with up to three web searches and costs roughly
@@ -503,10 +513,13 @@ state and two devices never disagree.
 - **The display token reaches little.** Requests under `/api/display` skip
   the cookie gate and need the `DISPLAY_TOKEN` bearer token instead
   (compared as SHA-256 digests, so timing doesn't leak it). With it a
-  device can read the open bags, their recipes and their photos, and change
-  the four recipe values of an open bag within the template's limits —
-  nothing archived, no settings, templates, bags or uploads. Unlike the
-  login gate this fails closed: no secret, no API.
+  device can read the open bags, their recipes and their photos, change
+  the four recipe values of an open bag within the template's limits, scan
+  a bag photo (with scanning on) and add a new bag with brand, name and
+  photo — nothing archived, no settings or templates, and it can't change
+  or archive a bag. The shop photo a new bag gets must carry the signature
+  the scan gave it. Unlike the login gate this fails closed: no secret, no
+  API.
 - **Scanning sends only the photo.** With `ANTHROPIC_API_KEY` set, a scan
   sends the bag photo to Anthropic's API, nothing from the database. The
   key stays a Worker secret and never reaches the browser. The Worker
@@ -556,6 +569,7 @@ app/
     image-client.ts      Canvas downscale before upload
     image-types.ts       Photo content types and response headers
     display.ts           Recipes in the display's shape, checks its changes
+    display-add.ts       The display's scan and new bag: body limits, fields, signature
     scan.ts              Scan answer format, its checks, the shop page's photo
     scan.server.ts       Scanning a bag photo with Claude and web search
     template-form.server.ts  Shared recipe-template form parsing
